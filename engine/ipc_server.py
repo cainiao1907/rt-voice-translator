@@ -146,19 +146,84 @@ def _h_test_device(p: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": True}
 
 
+_CLOUD_MODEL_PRESETS: Dict[str, list] = {
+    "openai": [
+        "gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "deepseek-chat",
+        "qwen-plus", "qwen-turbo", "glm-4-flash", "moonshot-v1-8k",
+    ],
+    "deepl": ["default"],
+}
+
+
+def _local_gguf_models() -> list:
+    """列出应用目录 models/llm 下的 GGUF 模型（相对应用根目录的 POSIX 路径）。"""
+    out: list = []
+    seen = set()
+    bases = [config_util.ROOT]
+    try:
+        if config_util.DATA_DIR.resolve() not in [b.resolve() for b in bases]:
+            bases.append(config_util.DATA_DIR)
+    except Exception:
+        pass
+    for base in bases:
+        d = Path(base) / "models" / "llm"
+        if not d.is_dir():
+            continue
+        for p in sorted(d.glob("*.gguf")):
+            try:
+                rel = p.resolve().relative_to(Path(base).resolve()).as_posix()
+            except Exception:
+                rel = str(p)
+            key = str(p.resolve()).lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(rel)
+    return out
+
+
 def _h_list_models(p: Dict[str, Any]) -> Dict[str, Any]:
-    tr = ws.pw.create_translator(STATE.cfg.get("mt", {}))
-    if getattr(tr, "name", "") == "llamacpp":
-        models = tr.list_models()
+    """按引擎返回可选模型列表。
+
+    params:
+      role      "mt"（翻译，默认）或 "summary"（会议纪要）
+      provider  可选；不传时取对应角色当前配置的 provider
+    返回 {"models": [...], "provider": "..."}；本地 llama.cpp 直接扫描 models/llm，
+    不会启动推理进程；Ollama 需服务可达。
+    """
+    role = str(p.get("role") or "mt").lower()
+    mt_cfg = dict(STATE.cfg.get("mt", {}) or {})
+    sm_cfg = dict(STATE.cfg.get("summary", {}) or {})
+    provider = str(p.get("provider") or "").strip().lower()
+    if not provider:
+        provider = str((sm_cfg if role == "summary" else mt_cfg).get("provider") or "llamacpp").lower()
+    if provider in ("llama.cpp", "llama_cpp", "llama-server"):
+        provider = "llamacpp"
+    if provider == "translator":
+        # 复用翻译模型：可选列表由翻译后端决定
+        provider = str(mt_cfg.get("provider") or "llamacpp").lower()
+        if provider in ("llama.cpp", "llama_cpp", "llama-server"):
+            provider = "llamacpp"
+    if provider == "llamacpp":
+        models = _local_gguf_models()
         if not models:
-            raise CmdError("未找到 llama-server.exe 或 GGUF 模型文件")
-        return {"models": models}
-    ok, msg = tr.ping()
-    if not ok and getattr(tr, "name", "") != "cloud":
-        ok, msg = tr.ensure_running(wait=25.0)
-    if not ok:
-        raise CmdError(str(msg or "后端未就绪"))
-    return {"models": list(tr.list_models() or [])}
+            raise CmdError("未找到 GGUF 模型文件（models/llm）")
+        return {"provider": "llamacpp", "models": models}
+    if provider == "ollama":
+        cfg = dict(mt_cfg)
+        cfg["provider"] = "ollama"
+        if role == "summary":
+            cfg["base_url"] = sm_cfg.get("base_url") or cfg.get("base_url")
+            cfg["model"] = sm_cfg.get("model") or cfg.get("model")
+        tr = ws.pw.create_translator(cfg)
+        ok, msg = tr.ping()
+        if not ok:
+            ok, msg = tr.ensure_running(wait=25.0)
+        if not ok:
+            raise CmdError(str(msg or "Ollama 未就绪"))
+        return {"provider": "ollama", "models": list(tr.list_models() or [])}
+    if provider in _CLOUD_MODEL_PRESETS:
+        return {"provider": provider, "models": list(_CLOUD_MODEL_PRESETS[provider])}
+    raise CmdError(f"未知的模型类型：{provider}")
 
 
 def _h_start_pipeline(p: Dict[str, Any]) -> Dict[str, Any]:

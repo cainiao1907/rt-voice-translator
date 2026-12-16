@@ -236,7 +236,7 @@ def _build_options(cfg: Dict[str, Any]) -> pw.PipelineOptions:
         asr_compute=cfg.get("asr", {}).get("compute_type", "int8_float16"),
         ollama_model=mt.get("model", "hy-mt3:7b"),
         tts_speed=float(cfg.get("tts", {}).get("speed", 1.2)),
-        max_pending=int(cfg.get("queue", {}).get("max_pending", 6)),
+        max_pending=int(cfg.get("queue", {}).get("max_pending", 12)),
     )
 
 
@@ -496,10 +496,10 @@ def _glossary_path() -> Path:
 def glossary_read() -> Dict[str, Any]:
     p = _glossary_path()
     try:
-        if not p.exists():
-            from glossary import Glossary
+        from glossary import Glossary
 
-            Glossary(p).load(create_if_missing=True)
+        # load() 会顺带把旧版示例模板迁移为空模板；用户自定义术语原样保留
+        Glossary(p).load(create_if_missing=True)
         data = json.loads(p.read_text(encoding="utf-8"))
         return {"ok": True, "path": str(p), "data": data}
     except Exception as exc:

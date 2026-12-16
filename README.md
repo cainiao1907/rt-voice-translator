@@ -10,13 +10,15 @@
 
 - **实时同声传译**：流式 VAD 断句 + faster-whisper `large-v3-turbo`（CUDA 或自动降级 CPU）；按句显示原文/译文/耗时卡片。
 - **本地翻译（llama.cpp）**：主翻译模型 `Hy-MT3-7B`（Q4_K_M）+ 同传增量小模型 `StreamRevise-1.8B`；支持普通翻译与同声传译、术语表保护、上下文提示；也可切换云 API（OpenAI 兼容协议 / DeepL）或 Ollama。
-- **语音播报**：Kokoro-82M（英）/ Windows OneCore（中文多音色）/ SAPI 兜底；支持同时朗读译文、按说话人分音色、积压提速、跟随原声语速。
+- **语音播报**：Kokoro-82M（英）/ Windows OneCore（中文多音色）/ SAPI 兜底；语速下拉可选（0.75x–4.0x），支持同时朗读译文、按说话人分音色、跟随原声语速、**智能积压提速**（按排队句数与滞后时长自动提速，积压越多越快，尽量不跳过任何一句）。
+- **模型下拉选择**：翻译模型、会议纪要模型都从下拉列表选择（自动扫描 `models/llm/*.gguf` / Ollama 模型 / 云 API 预设模型），支持一键刷新；切换引擎自动切换对应模型列表。
 - **说话人分离**：CAM++ 声纹嵌入（CPU），标注说话人并分音色播报。
 - **录制与导出**：录制字幕为 TXT + SRT；按住 / 点击停止录制后自动生成会议纪要。
 - **会议纪要**：本地 llama.cpp + `Qwen2.5-7B` 生成四小节 Markdown 纪要（会议主题 / 核心要点 / 待办事项 / 结论与决定），可下载 `.md`；也可切换 Ollama / 云 API。
 - **现代桌面体验**：Tauri 原生窗口、设置抽屉、系统托盘（显示主窗口、暂停/继续翻译、打开录制目录、退出）、关闭最小化到托盘、单实例、窗口位置记忆、退出时清理引擎进程。
 - **轻量安装 + 首次运行向导**：安装包仅约 2 MB；首次启动自动列出缺失组件并一键下载安装（SHA256 校验、断点续传、显示进度/阶段），也支持选择已有组件目录。公开模型（Whisper / Hy-MT3 / Qwen2.5）直接从 HuggingFace 上游获取（优先 hf-mirror 国内镜像），GitHub Release 仅保留自研引擎/运行库/TTS 分卷。
 - **组件完整性检测**：`设置 → 组件完整性` 可随时查看 7 个组件的安装状态、重新检测、继续安装缺失项；下载中的进度在关闭弹窗/重开界面后仍可恢复显示。
+- **热词回声治理**：术语表默认不预置示例词；短时连续出现「热词前缀回声」（Whisper 在静音/音乐段复读 hotwords 前缀）时会去除热词复检、必要时暂停热词注入 60 秒，避免误丢真实语音与日志刷屏。
 - **纯本地 & 安全**：不监听网络端口，前端与引擎通过 stdio JSONL 通信；配置中的云 API Key 不向前端明文回显；文件访问限制在应用目录内。
 
 ## 下载与安装
@@ -25,12 +27,12 @@
 
 | 文件 | 说明 |
 |---|---|
-| `RT.Voice.Translator_0.1.0_x64-setup.exe` | 轻量安装器（约 2 MB），仅包含程序壳 |
+| `RT.Voice.Translator_0.2.0_x64-setup.exe` | 轻量安装器（约 2 MB），仅包含程序壳 |
 | `engine-01.zip`、`engine-02.zip`、`runtime-01.zip`、`tts-01.zip` | 自托管组件分卷（引擎+运行库+TTS，共约 3.2 GB，向导自动下载）；其余模型由向导直连 HuggingFace 上游获取 |
 
 **安装步骤**
 
-1. 双击 `RT.Voice.Translator_0.1.0_x64-setup.exe` 安装（默认装到 `%LOCALAPPDATA%\RT Voice Translator`，无需管理员权限）。
+1. 双击 `RT.Voice.Translator_0.2.0_x64-setup.exe` 安装（默认装到 `%LOCALAPPDATA%\RT Voice Translator`，无需管理员权限）。
 2. 启动后会出现「安装必需组件」向导，列出缺失组件及大小（合计约 15 GB）：
 
    ![首次安装向导](docs/images/preview-install-wizard.png)
@@ -60,13 +62,38 @@
 
 ## 使用说明
 
-1. 打开「设置 → 音频路由」选择输入/输出设备。使用 VoiceMeeter 时：原声输入选虚拟输出线，译文输出选另一条虚拟输入线；**不要**选择「立体声混音」等回环设备，否则会回声死循环。
-2. 选择源语言 / 目标语言、翻译引擎（默认本地 llama.cpp）与 TTS。
+1. 打开「设置 → 音频路由」选择输入/输出设备（强烈推荐使用 **VoiceMeeter** 做虚拟声卡，见下一节）。
+2. 选择源语言 / 目标语言、翻译引擎与翻译模型（下拉列表）、TTS 引擎与语速（下拉列表）。
 3. 点击 **开始翻译** 即开始实时字幕与播报。
-4. 点击 **录制** 保存字幕；停止录制后自动生成 **会议纪要**（也可随时手动点击「会议纪要」）。
+4. 点击 **录制** 保存字幕；停止录制后自动生成 **会议纪要**（也可随时手动点击「会议纪要」，纪要模型同样可下拉选择）。
 5. 关闭窗口默认最小化到系统托盘继续运行；托盘右键可「暂停 / 继续翻译」「打开录制目录」「退出」。
 
-更多设置项（ASR 模型、最长断句、同传模式、TTS 语速/积压策略、纪要引擎、术语表、导出字幕、**组件完整性** 等）见设置抽屉。
+### VoiceMeeter 虚拟声卡设置（推荐）
+
+想让程序**只翻译系统里某个播放器的声音**（浏览器、会议软件、微信等），同时把**译文朗读回耳机**且不产生回声，推荐用 [VoiceMeeter](https://vb-audio.com/Voicemeeter/) 做音频路由。核心思路：**系统原声走一条虚拟输出线给程序采集，程序朗读的译文走另一条虚拟输入线回放，两条线互不回流。**
+
+以 VoiceMeeter Banana（3 条虚拟输入轨道 VAIO / AUX / VAIO3）为例：
+
+| 步骤 | 在 VoiceMeeter 里的设置 | 在本程序「设置 → 音频路由」里的设置 |
+|---|---|---|
+| 1. 系统原声送入程序 | 把浏览器 / 会议 / 微信等播放器输出设为 **VoiceMeeter Input (VAIO)**；在 **VoiceMeeter VAIO** 这条轨道的路由里**只点亮 `B3`**（送进 VAIO3 虚拟输出） | 「原声输入设备」选 **VoiceMeeter VAIO3 Output** |
+| 2. 程序译文回放 | 把本程序（`rt_engine.exe`）在 VoiceMeeter 里归到 **VAIO3** 轨道；**VoiceMeeter VAIO3** 轨道只点亮 **`A1`（或 `A2`，对应你的耳机/扬声器）**，**不要点亮 `B3`** | 「译文输出设备」选 **VoiceMeeter VAIO3 Input** |
+| 3. 原声也给自己听 | 在 **VoiceMeeter VAIO** 轨道同时点亮 **`A1`**（可选，监听原声） | — |
+
+![VoiceMeeter 路由示意](docs/images/voicemeeter-routing.png)
+
+截图中左侧 **VoiceMeeter VAIO** 轨道下挂着 WeChatAppEx / Chrome / Weixin，且只点亮了 `B3`（原声被送入 VAIO3 Output 给程序采集）；右侧 **VAIO3** 轨道下是本程序 `rt_engine.exe`，只点亮了 `A2`（译文直接输出到耳机，不再回流给采集，因此不会回声死循环）。
+
+注意事项：
+
+- **不要**在「原声输入设备」里选「立体声混音 / Stereo Mix」或与实际输出相同的监听设备，否则程序会听到自己朗读的译文形成回声循环。
+- 本程序默认通过系统默认播放设备输出 TTS；若听不到译文，请确认 `rt_engine.exe` 在 VoiceMeeter 中已归入 VAIO3 轨道，且 VAIO3 的 `A1/A2` 已点亮、`B3` 未点亮。
+- 如果只想翻译麦克风语音而不是系统声音，直接把「原声输入设备」选成麦克风即可（此时译文输出可选耳机，无需虚拟声卡）。
+- VoiceMeeter 界面右侧的磁带录音机是它自带的录音功能，本程序不使用它；若显示 `Error: Cannot open File` 可忽略，不影响路由。
+
+> 提示：TTS 播报若偶尔落后，开启「积压提速」后程序会根据队列里等待的句数和滞后时间自动提高语速（最高 4.0x），优先把每一句都念完而不是跳过。
+
+更多设置项（ASR 模型、最长断句、同传模式、TTS 语速/积压策略、翻译模型/纪要模型下拉、术语表、导出字幕、**组件完整性** 等）见设置抽屉。
 
 ## 架构
 
@@ -111,17 +138,19 @@ python -m venv .venv
 cd ui && npm install && cd ..
 cd src-tauri
 ..\ui\node_modules\.bin\tauri build --bundles nsis
-# 产物：src-tauri/target/release/bundle/nsis/RT.Voice.Translator_0.1.0_x64-setup.exe
+# 产物：src-tauri/target/release/bundle/nsis/RT Voice Translator_0.2.0_x64-setup.exe
 ```
 
 **构建组件分卷与清单**（需要先把大模型放到 `models/llm/`、`cache/whisper/`、`cache/tts/`、`cache/speaker/`，并把 `runtime/llama` 放到绿色包目录）：
 
 ```powershell
-.venv\Scripts\python.exe scripts\build_components_release.py --repo <owner>/<repo> --tag v0.1.0
+.venv\Scripts\python.exe scripts\build_components_release.py --repo <owner>/<repo> --tag v0.2.0
 # 生成 components/manifest.json（模型指向 HuggingFace 上游，仅 engine/runtime/tts 重新打包为 Release 分卷）
 # 重新执行第 4 步，将新 manifest 嵌入安装器，然后上传资产到 GitHub Release
-.venv\Scripts\python.exe scripts\upload_release_assets.py --repo <owner>/<repo> --tag v0.1.0 --workers 5
+.venv\Scripts\python.exe scripts\upload_release_assets.py --repo <owner>/<repo> --tag v0.2.0 --workers 5
 ```
+
+> 若本次只更新了引擎（runtime / tts 未变），Release 只需上传 `RT.Voice.Translator_<ver>_x64-setup.exe`、`engine-01.zip`、`engine-02.zip`；manifest 中 runtime / tts 的 URL 指向上一个版本的资产即可（v0.2.0 已按此处理）。
 
 ## 目录结构
 

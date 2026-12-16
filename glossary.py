@@ -29,19 +29,22 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 DEFAULT_TEMPLATE: Dict[str, Any] = {
-    "_说明": "terms 放专有名词（人名/产品名/游戏名/地名），译名会强制生效；"
-             "post_replace 放常见错译的修正。改完保存即可，下次开始翻译生效。",
-    "terms": {
-        "Jensen Huang": "黄仁勋",
-        "RTX": "RTX",
-        "チャンネル登録": "",
-    },
-    "post_replace": {
-        "注册频道": "订阅频道",
-        "注册该频道": "订阅该频道",
-        "频道注册": "频道订阅",
-        "点赞和订阅": "点赞订阅",
-    },
+    "_说明": "terms 放专有名词（人名/产品名/游戏名/地名），译名会强制生效，并作为 ASR 热词注入帮助识别；"
+             "post_replace 放常见错译的修正。示例：\"Jensen Huang\": \"黄仁勋\"。"
+             "改完保存即可，下次开始翻译生效。",
+    "terms": {},
+    "post_replace": {},
+}
+
+# 0.1.0 及更早版本自动生成的示例模板。示例词若一直留在术语表里会被注入 Whisper
+# 的 hotwords 前缀，在静音/音乐/含糊语音上被模型复读成「Jensen Huang」。升级时
+# 若内容仍与示例模板完全一致（用户没改过），自动迁移为空模板。
+LEGACY_TEMPLATE_TERMS = {"Jensen Huang": "黄仁勋", "RTX": "RTX", "チャンネル登録": ""}
+LEGACY_TEMPLATE_POST = {
+    "注册频道": "订阅频道",
+    "注册该频道": "订阅该频道",
+    "频道注册": "频道订阅",
+    "点赞和订阅": "点赞订阅",
 }
 
 
@@ -74,6 +77,18 @@ class Glossary:
             return False
 
         raw = data.get("terms") or {}
+        raw_post = data.get("post_replace") or {}
+        # 旧版自动生成的示例模板 → 迁移为空模板（用户改过任何一条都不动）
+        if raw == LEGACY_TEMPLATE_TERMS and raw_post == LEGACY_TEMPLATE_POST:
+            raw, raw_post = {}, {}
+            try:
+                self.path.write_text(
+                    json.dumps(DEFAULT_TEMPLATE, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                data = DEFAULT_TEMPLATE
+            except Exception:
+                pass
         # 译名为空的条目跳过（模板里留的示例占位）
         self.terms = {
             str(k): str(v) for k, v in raw.items()
@@ -82,7 +97,7 @@ class Glossary:
         # 长词优先，避免 "RTX" 抢在 "RTX 5090" 前面把长词切碎
         self._ordered = sorted(self.terms.items(), key=lambda kv: -len(kv[0]))
         self.post_replace = {
-            str(k): str(v) for k, v in (data.get("post_replace") or {}).items()
+            str(k): str(v) for k, v in raw_post.items()
             if str(k).strip() and str(v).strip() and not str(k).startswith("_")
         }
         self.error = ""

@@ -20,6 +20,17 @@ import { invoke } from "@tauri-apps/api/core";
   var MT_PROVIDERS = [["ollama", "本地 Ollama"], ["llamacpp", "本地 llama.cpp"], ["openai", "云 API"], ["deepl", "DeepL"]];
   var TTS_ENGINES = [["auto", "自动 · 中One/英Kokoro"], ["onecore", "OneCore"], ["kokoro", "Kokoro-82M"], ["sapi", "SAPI"]];
   var SUMMARY_PROVIDERS = [["llamacpp", "本地 llama.cpp"], ["ollama", "本地 Ollama"], ["openai", "云 API"], ["translator", "复用翻译模型"]];
+  var SPEED_CHOICES = [0.75, 1, 1.15, 1.2, 1.25, 1.5, 1.75, 2, 2.5, 3, 3.5, 4];
+  var BACKLOG_CHOICES = [1, 2, 3, 4, 5, 6];
+  var MODEL_LABELS = {
+    "hy-mt3-7b-Q4_K_M.gguf": "Hy-MT3 7B · 翻译主模型",
+    "Hy-MT3-7B-Q4_K_M.gguf": "Hy-MT3 7B · 翻译主模型",
+    "hy-mt3-1.8b-streamrevise-Q4_K_M.gguf": "Hy-MT3 1.8B StreamRevise · 同传小模型",
+    "Hy-MT3-1.8B-StreamRevise-Q4_K_M.gguf": "Hy-MT3 1.8B StreamRevise · 同传小模型",
+    "qwen2.5-7b-Q4_K_M.gguf": "Qwen2.5 7B Instruct · 会议纪要",
+  };
+  // 模型列表缓存：key = role|provider（summary 复用翻译后端时 key = summary|mt:<provider>）
+  var modelCache = {};
   var SPEAKERS = ["", "说话人1 ", "说话人2 ", "说话人3 ", "说话人4 ", "说话人5 ", "说话人6 "];
 
   var $ = function (id) { return document.getElementById(id) as HTMLElement; };
@@ -480,6 +491,78 @@ import { invoke } from "@tauri-apps/api/core";
     if (val != null) sel.value = val;
   }
 
+  function fillNumberSelect(sel, choices, current, fmt) {
+    sel.innerHTML = "";
+    var list = choices.slice();
+    var v = Number(current);
+    if (isFinite(v) && v > 0 && list.indexOf(v) < 0) list.push(v);
+    list.sort(function (a, b) { return a - b; });
+    list.forEach(function (n) {
+      var o = document.createElement("option");
+      o.value = String(n); o.textContent = fmt(n); sel.appendChild(o);
+    });
+    if (isFinite(v) && v > 0) sel.value = String(v);
+  }
+
+  function modelLabel(v) {
+    var base = String(v || "").split(/[\\/]/).pop();
+    return MODEL_LABELS[base] ? MODEL_LABELS[base] + "（" + base + "）" : base;
+  }
+
+  function setModelSelect(sel, models, current) {
+    sel.innerHTML = "";
+    var list = (models || []).slice();
+    if (current != null && current !== "" && list.indexOf(current) < 0) list.unshift(current);
+    if (!list.length) list = [""];
+    list.forEach(function (m) {
+      var o = document.createElement("option");
+      o.value = m;
+      o.textContent = m === "" ? "（暂无可选模型）" : modelLabel(m);
+      sel.appendChild(o);
+    });
+    if (current != null && list.indexOf(current) >= 0) sel.value = current;
+  }
+
+  function refreshModelOptions(role, provider, current, force) {
+    var sel = role === "summary" ? ($("sel-sum-model") as HTMLSelectElement) : ($("sel-model") as HTMLSelectElement);
+    var reqProvider = provider;
+    var cacheKey = role + "|" + provider;
+    if (role === "summary" && provider === "translator") {
+      reqProvider = $("sel-provider").value || "llamacpp";
+      cacheKey = "summary|mt:" + reqProvider;
+    }
+    if (!force && modelCache[cacheKey]) {
+      setModelSelect(sel, modelCache[cacheKey], current != null ? current : sel.value);
+      return Promise.resolve();
+    }
+    setModelSelect(sel, current ? [current] : [], current);
+    return call("list_models", { role: role, provider: reqProvider }).then(function (d) {
+      var models = (d && d.models) || [];
+      modelCache[cacheKey] = models;
+      modelCache[role + "|" + provider] = models;
+      var cur = sel.value || current || "";
+      if (models.length) {
+        var baseCur = String(cur).split(/[\\/]/).pop();
+        var hit = null;
+        for (var i = 0; i < models.length; i++) {
+          if (models[i] === cur || String(models[i]).split(/[\\/]/).pop() === baseCur) { hit = models[i]; break; }
+        }
+        if (hit) cur = hit;
+        else if (provider === "openai" || provider === "deepl") cur = cur || models[0];
+        else cur = models[0];
+      }
+      setModelSelect(sel, models, cur);
+    }).catch(function (e) {
+      var msg = e && e.message ? e.message : String(e);
+      addLog((role === "summary" ? "获取纪要模型列表失败：" : "获取模型列表失败：") + msg, "warn");
+    });
+  }
+
+  function updateSummaryModelState() {
+    var p = $("sel-sum-provider").value;
+    ($("sel-sum-model") as HTMLSelectElement).disabled = (p === "translator");
+  }
+
   // ---- 载入设备 ----
   function loadDevices() {
     call("list_devices").then(function (d) {
@@ -508,20 +591,29 @@ import { invoke } from "@tauri-apps/api/core";
       fillSelect($("sel-tts"), TTS_ENGINES, tts.engine || "auto");
       fillSelect($("sel-sum-provider"), SUMMARY_PROVIDERS, sm.provider || "llamacpp");
 
-      $("inp-model").value = (mt.provider === "ollama") ? (mt.model || "") : (mt.provider === "llamacpp" ? (mt.llamacpp_model || "") : (mt.cloud_model || ""));
+      fillNumberSelect($("sel-speed"), SPEED_CHOICES, (tts.speed != null ? tts.speed : 1.2), function (n) {
+        return (Math.round(n * 100) / 100) + "x" + (n === 1.2 ? "（默认）" : "");
+      });
+      fillNumberSelect($("sel-backlog"), BACKLOG_CHOICES, (tts.backlog_threshold != null ? tts.backlog_threshold : 1), function (n) {
+        return n + " 句" + (n === 1 ? "（推荐）" : "");
+      });
+      var mtProvider = mt.provider || "llamacpp";
+      var mtModel = mtProvider === "ollama" ? (mt.model || "") : (mtProvider === "llamacpp" ? (mt.llamacpp_model || "") : (mt.cloud_model || ""));
+      refreshModelOptions("mt", mtProvider, mtModel);
+      var sumProvider = sm.provider || "llamacpp";
+      refreshModelOptions("summary", sumProvider, sm.model || "qwen2.5-7b-Q4_K_M.gguf");
+      updateSummaryModelState();
+
       $("inp-maxseg").value = asr.max_segment_sec != null ? asr.max_segment_sec : 8;
       $("chk-partial").checked = asr.partial_enabled !== false;
       $("chk-guard").checked = asr.hallucination_guard !== false;
       $("chk-speaker").checked = sp.enabled !== false;
       $("chk-simul").checked = !!asr.simul_mode;
       $("chk-speak").checked = tts.enabled !== false;
-      $("inp-speed").value = (tts.speed != null ? tts.speed : 1.2) + "x";
       $("chk-auto-speed").checked = !!tts.auto_speed;
       $("chk-backlog-speed").checked = tts.backlog_speed_enabled !== false;
-      $("inp-backlog").value = tts.backlog_threshold != null ? tts.backlog_threshold : 2;
-      $("inp-sum-model").value = sm.model || "qwen2.5-7b-Q4_K_M.gguf";
       $("chk-sum-auto").checked = sm.enabled !== false;
-      $("inp-pending").value = q.max_pending != null ? q.max_pending : 6;
+      $("inp-pending").value = q.max_pending != null ? q.max_pending : 12;
 
       if (cfg.audio) {
         cfgAudio = cfg.audio;
@@ -533,7 +625,12 @@ import { invoke } from "@tauri-apps/api/core";
   // ---- 收集配置 ----
   function collectConfig() {
     var provider = $("sel-provider").value;
-    var modelVal = $("inp-model").value.trim();
+    var modelVal = $("sel-model").value.trim();
+    var sumModelVal = $("sel-sum-model").value.trim();
+    var speedVal = parseFloat($("sel-speed").value);
+    if (!isFinite(speedVal) || speedVal <= 0) speedVal = 1.2;
+    var backlogVal = parseInt($("sel-backlog").value, 10);
+    if (!isFinite(backlogVal) || backlogVal < 1) backlogVal = 1;
     var cfg = {
       audio: {
         input_device_index: $("sel-input").value === "" ? null : parseInt($("sel-input").value, 10),
@@ -556,20 +653,20 @@ import { invoke } from "@tauri-apps/api/core";
       tts: {
         enabled: $("chk-speak").checked,
         engine: $("sel-tts").value,
-        speed: parseFloat($("inp-speed").value) || 1.2,
+        speed: speedVal,
         auto_speed: $("chk-auto-speed").checked,
         backlog_speed_enabled: $("chk-backlog-speed").checked,
-        backlog_threshold: parseInt($("inp-backlog").value, 10) || 2,
+        backlog_threshold: backlogVal,
       },
       summary: {
         provider: $("sel-sum-provider").value,
-        model: $("inp-sum-model").value.trim() || "qwen2.5-7b-Q4_K_M.gguf",
+        model: sumModelVal || "qwen2.5-7b-Q4_K_M.gguf",
         enabled: $("chk-sum-auto").checked,
       },
-      queue: { max_pending: parseInt($("inp-pending").value, 10) || 6 },
+      queue: { max_pending: parseInt($("inp-pending").value, 10) || 12 },
     };
     if (provider === "ollama") cfg.mt.model = modelVal || "hy-mt3:7b";
-    else if (provider === "llamacpp") cfg.mt.llamacpp_model = modelVal;
+    else if (provider === "llamacpp") cfg.mt.llamacpp_model = modelVal || "models/llm/hy-mt3-7b-Q4_K_M.gguf";
     else cfg.mt.cloud_model = modelVal;
     return cfg;
   }
@@ -699,14 +796,27 @@ import { invoke } from "@tauri-apps/api/core";
       addLog(r.ok ? "已播放测试音" : r.error, r.ok ? "ok" : "error");
     });
   });
+  $("sel-provider").addEventListener("change", function () {
+    var p = $("sel-provider").value;
+    refreshModelOptions("mt", p, "", true);
+  });
+  $("sel-sum-provider").addEventListener("change", function () {
+    var p = $("sel-sum-provider").value;
+    updateSummaryModelState();
+    var cur = p === "translator" ? "models/llm/hy-mt3-7b-Q4_K_M.gguf" : "";
+    refreshModelOptions("summary", p, cur, p !== "translator");
+  });
   $("btn-refresh-model").addEventListener("click", function () {
-    call("list_models").then(function (d) {
-      var dl = document.getElementById("model-datalist");
-      if (!dl) { dl = document.createElement("datalist"); dl.id = "model-datalist"; document.body.appendChild(dl); $("inp-model").setAttribute("list", "model-datalist"); }
-      dl.innerHTML = "";
-      (d.models || []).forEach(function (m) { var o = document.createElement("option"); o.value = m; dl.appendChild(o); });
-      addLog("已刷新模型：" + (d.models || []).join(", "), "ok");
-    }).catch(function (e) { addLog("刷新模型失败：" + (e && e.message ? e.message : e), "error"); });
+    var p = $("sel-provider").value;
+    refreshModelOptions("mt", p, $("sel-model").value, true).then(function () {
+      addLog("已刷新翻译模型列表", "ok");
+    });
+  });
+  $("btn-refresh-sum-model").addEventListener("click", function () {
+    var p = $("sel-sum-provider").value;
+    refreshModelOptions("summary", p, $("sel-sum-model").value, true).then(function () {
+      addLog("已刷新纪要模型列表", "ok");
+    });
   });
   $("btn-save").addEventListener("click", function () {
     post("/api/config", collectConfig(), function (r) {

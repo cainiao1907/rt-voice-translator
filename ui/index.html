@@ -74,14 +74,14 @@
         <label class="field"><span class="field-label">源语言</span><select id="sel-src"></select></label>
         <label class="field"><span class="field-label">目标语言</span><select id="sel-tgt"></select></label>
       </div>
-      <label class="field">
+      <div class="field">
         <span class="field-label">翻译引擎</span>
         <div class="row">
           <select id="sel-provider" class="grow-0"></select>
-          <input id="inp-model" type="text" placeholder="模型名">
+          <select id="sel-model" class="grow-1" title="翻译模型"></select>
           <button id="btn-refresh-model" class="btn btn-secondary btn-sm">刷新</button>
         </div>
-      </label>
+      </div>
       <label class="check"><input id="chk-simul" type="checkbox"><span>同声传译（不等说完就翻译，改完需重开翻译）</span></label>
     </section>
 
@@ -89,27 +89,34 @@
       <h3>合成（TTS）</h3>
       <div class="field-grid">
         <label class="field"><span class="field-label">TTS 引擎</span><select id="sel-tts"></select></label>
-        <label class="field"><span class="field-label">语速</span><input id="inp-speed" type="text" placeholder="1.2x"></label>
+        <label class="field"><span class="field-label">语速</span><select id="sel-speed"></select></label>
       </div>
       <div class="checks">
         <label class="check"><input id="chk-auto-speed" type="checkbox"><span>跟随原声</span></label>
         <label class="check"><input id="chk-backlog-speed" type="checkbox" checked><span>积压提速</span></label>
       </div>
-      <label class="field"><span class="field-label">积压提速阈值（句）</span><input id="inp-backlog" type="number" min="1" max="8"></label>
+      <label class="field"><span class="field-label">积压提速阈值（排队句数）</span><select id="sel-backlog"></select></label>
+      <p class="hint">开启「积压提速」后，排队等待播报的句子数达到阈值会自动提高语速（积压越多、滞后越久语速越快，最高 4.0x），优先把内容全部播完而不是跳过；同时至少保留 8 句缓冲。</p>
     </section>
 
     <section class="card">
       <h3>会议纪要</h3>
       <div class="field-grid">
         <label class="field"><span class="field-label">纪要引擎</span><select id="sel-sum-provider"></select></label>
-        <label class="field"><span class="field-label">纪要模型</span><input id="inp-sum-model" type="text" placeholder="qwen2.5-7b-Q4_K_M.gguf"></label>
+        <div class="field">
+          <span class="field-label">纪要模型</span>
+          <div class="row">
+            <select id="sel-sum-model" class="grow-1" title="会议纪要模型"></select>
+            <button id="btn-refresh-sum-model" class="btn btn-secondary btn-sm">刷新</button>
+          </div>
+        </div>
       </div>
       <label class="check"><input id="chk-sum-auto" type="checkbox" checked><span>录制停止后自动生成纪要</span></label>
     </section>
 
     <section class="card">
       <h3>数据与高级</h3>
-      <label class="field"><span class="field-label">最大积压句数</span><input id="inp-pending" type="number" min="1" max="10"></label>
+      <label class="field"><span class="field-label">积压队列上限（句，兜底防无限堆积）</span><input id="inp-pending" type="number" min="2" max="30"></label>
       <div class="row wrap">
         <button id="btn-save" class="btn btn-primary">保存配置</button>
         <button id="btn-export" class="btn btn-secondary">导出字幕</button>

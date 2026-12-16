@@ -1,6 +1,6 @@
 [package]
 name = "rt-translator"
-version = "0.1.0"
+version = "0.2.0"
 description = "实时语音翻译客户端（Tauri 壳 + Python sidecar）"
 edition = "2021"
 

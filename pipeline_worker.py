@@ -558,6 +558,25 @@ def is_hotword_echo(text: str, hotwords: str, audio_sec: float, no_speech: float
     return len(t) / max(0.2, audio_sec) < 4.0
 
 
+def compute_backlog_boost(backlog: int, threshold: int = 1, boost: float = 1.35,
+                          lag_sec: float = 0.0) -> float:
+    """积压提速倍率：排队句数越多、已经滞后越久，语速提得越多；未达阈值返回 1.0。
+
+    「语速倍率的倍率」：最终语速 = base_speed * 返回值，再截到 4.0x。
+    backlog 是队列里还排着的句数（不含正在合成/播报的这一句）。
+    """
+    th = max(1, int(threshold))
+    pending = max(0, int(backlog))
+    if pending < th:
+        return 1.0
+    over = pending - th
+    factor = max(1.0, float(boost)) + 0.18 * over
+    if lag_sec > 2.0:
+        # 已滞后本身也说明追不上：每多滞后 1s 再加一点，最多加 0.9
+        factor += min(0.9, (lag_sec - 2.0) * 0.07)
+    return min(4.0, factor)
+
+
 def is_suspect(text: str, stats: Dict[str, Any]) -> bool:
     """可疑但还不至于直接丢 —— 值得换参数重试一次。"""
     if not (text or "").strip():
@@ -2087,7 +2106,11 @@ class PipelineWorker:
         self.tts = TTSManager(cfg.get("tts", {}), log=self.log)
 
         self.asr_q: DropOldestQueue = DropOldestQueue(maxsize=int(cfg.get("queue", {}).get("asr_backlog", 3)))
-        self.tts_q: DropOldestQueue = DropOldestQueue(maxsize=max(1, options.max_pending))
+        # 积压提速开启时靠提速追赶，不靠丢句：至少保留 8 句缓冲，避免瞬时峰值丢内容
+        tts_cap = max(1, options.max_pending)
+        if bool(cfg.get("tts", {}).get("backlog_speed_enabled", True)):
+            tts_cap = max(tts_cap, 8)
+        self.tts_q: DropOldestQueue = DropOldestQueue(maxsize=tts_cap)
         # 连续跳过计数：积压到一定程度会逐句丢，逐句丢不如一次性清空（见 _tts_loop）
         self._tts_skip_run = 0
 
@@ -2113,6 +2136,12 @@ class PipelineWorker:
         self._partial_seq = 0
         self._partial_last_text = ""
         self._partial_tick = 0.0
+        # 热词前缀回声治理：短时间反复回声时暂停注入热词一段时间，
+        # 避免每个 8s 片段都花一次复检；同时合并日志避免刷屏。
+        self._hotwords_mute_until = 0.0
+        self._echo_drop_n = 0
+        self._echo_drop_sec = 0.0
+        self._echo_last_log = 0.0
         self._recent_norm: List[str] = []
         self._repeat_run = 0
 
@@ -2646,12 +2675,37 @@ class PipelineWorker:
         gc.collect()
         self._asr_model = self._load_asr()
 
+    def _note_hotword_echo_drop(self, dur: float) -> None:
+        """记录一段被过滤的热词回声；短时间连续出现时限时停用热词注入。"""
+        now = time.time()
+        self._echo_drop_n += 1
+        self._echo_drop_sec += max(0.0, dur)
+        if self._echo_drop_n >= 3 and now >= self._hotwords_mute_until:
+            self._hotwords_mute_until = now + 60.0
+            self.log("热词前缀连续回声，暂停热词注入 60s（识别改用自由解码）", "info")
+        if self._echo_last_log <= 0.0:
+            self._echo_last_log = now
+            self.log(
+                f"已跳过无语音片段（热词前缀回声 {dur:.1f}s；同类提示将合并显示）", "info"
+            )
+        elif now - self._echo_last_log >= 30.0:
+            self.log(
+                f"近 {now - self._echo_last_log:.0f}s 过滤热词回声 {self._echo_drop_n} 段"
+                f"（共 {self._echo_drop_sec:.0f}s）",
+                "info",
+            )
+            self._echo_last_log = now
+            self._echo_drop_n = 0
+            self._echo_drop_sec = 0.0
+
     def _transcribe(self, audio: np.ndarray, asr_cfg: Dict[str, Any],
-                    partial: bool = False, retry: bool = False):
+                    partial: bool = False, retry: bool = False,
+                    no_hotwords: bool = False):
         """识别一段音频，返回 (文本, 语言, 置信度统计)。
 
         retry=True 时换一套参数：不剪静音、加宽搜索、放宽 no_speech 门槛，
         用于把「被 VAD 误剪掉的真语音」捞回来。
+        no_hotwords=True：不注入热词前缀，用于复核「热词回声」片段里是否真有语音。
         """
         src_lang = None if self.opt.source_lang == "auto" else self.opt.source_lang
         kwargs: Dict[str, Any] = dict(
@@ -2664,7 +2718,12 @@ class PipelineWorker:
         # 热词作为 sot_prev 前缀注入，贪心解码也生效。
         # 只在音频够长时加：实测 0.6~1.0s 的碎片上，模型会直接复读热词前缀
         # （日志里反复出现 "Jensen Huang, RTX" 就是这么来的）。
-        if self._hotwords and audio.size >= int(TARGET_SR * float(asr_cfg.get("hotwords_min_sec", 1.2))):
+        if (
+            not no_hotwords
+            and self._hotwords
+            and time.time() >= self._hotwords_mute_until
+            and audio.size >= int(TARGET_SR * float(asr_cfg.get("hotwords_min_sec", 1.2)))
+        ):
             kwargs["hotwords"] = self._hotwords
         if retry:
             kwargs["beam_size"] = max(3, int(asr_cfg.get("beam_size", 1)))
@@ -2905,13 +2964,28 @@ class PipelineWorker:
                 )
             return
 
-        # ---- 热词复读：结果只是把注入的前缀念出来，直接丢，重试也没用 ----
+        # ---- 热词复读：结果只是把注入的前缀念出来 ----
+        # 很可能这段其实没人说话（音乐/噪音），Whisper 顺着 sot_prev 前缀吐词。
+        # 先去掉热词复核一次：真有语音就能救回来；仍为空/幻听才跳过并合并日志。
         if is_hotword_echo(text, self._hotwords, len(audio) / TARGET_SR):
-            self.log(
-                f"识别结果为热词复读，已丢弃（{len(audio) / TARGET_SR:.1f}s）：{text[:30]}",
-                "warn",
-            )
-            return
+            try:
+                t2, l2, s2 = self._transcribe(audio, asr_cfg, no_hotwords=True)
+                t2 = (t2 or "").strip()
+                ok2 = False
+                if t2 and not is_hotword_echo(t2, "", len(audio) / TARGET_SR):
+                    if bool(asr_cfg.get("hallucination_guard", True)):
+                        ok2, _r2 = judge_transcript(t2, s2, asr_cfg)
+                    else:
+                        ok2 = True
+                if ok2:
+                    text, detected, stats = t2, l2, s2
+                else:
+                    self._note_hotword_echo_drop(len(audio) / TARGET_SR)
+                    return
+            except Exception as exc:
+                self.log(f"热词回声复检失败：{str(exc)[:60]}", "warn")
+                self._note_hotword_echo_drop(len(audio) / TARGET_SR)
+                return
 
         # ---- 非语音 / 幻听过滤：先判定，可疑就换参数重试，救不回来才丢 ----
         if bool(asr_cfg.get("hallucination_guard", True)):
@@ -3124,57 +3198,55 @@ class PipelineWorker:
                 continue
             if self._stop.is_set():
                 break
-            # 过期就不念了：字幕已经给出内容，硬念只会越拖越远
-            max_age = float(self.cfg.get("tts", {}).get("max_age_sec", 12))
-            age = time.time() - item.get("t_end", time.time())
-            if age > max_age:
-                self._tts_skip_run += 1
-                self.log(f"跳过过期播报（已滞后 {age:.1f}s）：{item['text'][:24]}…", "warn")
-                # 雪崩保护：连续跳过说明整体已追不上，逐句丢会变成一串碎片化漏播。
-                # 一次性清空积压，直接跟上当前内容，用户听到的是"跳一段"而不是"缺很多句"。
-                if self._tts_skip_run >= 3:
-                    backlog = self.tts_q.qsize()
-                    try:
-                        self.tts_q.clear()
-                    except Exception:
-                        pass
-                    self.log(
-                        f"播报已严重滞后，清空积压的 {backlog} 句，从当前内容继续", "warn"
-                    )
-                    self._tts_skip_run = 0
-                continue
-            self._tts_skip_run = 0
-            t0 = time.time()
-            lag = age
-            tts_cfg = self.cfg.get("tts", {})
-            base_speed = float(tts_cfg.get("speed", 1.2))
-            spk = int(item.get("speaker", 0))
-            auto = bool(tts_cfg.get("auto_speed", False))
-            src_dur = float(item.get("src_dur") or 0.0)
-            hi = float(tts_cfg.get("auto_speed_max", 3.0))
-            lo = float(tts_cfg.get("auto_speed_min", 0.8))
-
-            # 积压调速：队列里还排着几句没念，说明整体在落后，提语速追赶。
-            # 与下面的「单句滞后」逻辑互补：滞后看这一句晚了多久，积压看还欠几句。
-            # 同传与非同传共用这一条消费路径，两种模式都生效。
-            backlog_on = bool(tts_cfg.get("backlog_speed_enabled", True))
-            backlog = self.tts_q.qsize()
-            backlog_th = max(1, int(tts_cfg.get("backlog_threshold", 2)))
-            backlog_boost = float(tts_cfg.get("backlog_speed_boost", 1.3))
-            floor_speed = base_speed
-            if backlog_on and backlog >= backlog_th:
-                extra = backlog_boost + 0.15 * (backlog - backlog_th)
-                # 上限放到 4.0：OneCore 在 4.0 时实测仍有 3.43x（SAPI 到 3.0 就饱和）
-                floor_speed = min(4.0, base_speed * extra)
-
-            speed = base_speed
-            note = ""
-            if backlog_on and backlog >= backlog_th:
-                note = f" · 积压 {backlog} 句提速"
             try:
+                tts_cfg = self.cfg.get("tts", {})
+                backlog_on = bool(tts_cfg.get("backlog_speed_enabled", True))
+                max_age = float(tts_cfg.get("max_age_sec", 30))
+                # 开启积压提速后不轻易跳过：给足追赶窗口，靠提速把内容念完而不是丢掉。
+                # 关闭时沿用旧行为（超时即跳过，连续 3 次清空积压）。
+                skip_age = max(max_age, 45.0) if backlog_on else max_age
+                age = time.time() - item.get("t_end", time.time())
+                if age > skip_age:
+                    self._tts_skip_run += 1
+                    self.log(f"跳过过期播报（已滞后 {age:.1f}s）：{item['text'][:24]}…", "warn")
+                    if not backlog_on and self._tts_skip_run >= 3:
+                        backlog = self.tts_q.qsize()
+                        try:
+                            self.tts_q.clear()
+                        except Exception:
+                            pass
+                        self.log(
+                            f"播报已严重滞后，清空积压的 {backlog} 句，从当前内容继续", "warn"
+                        )
+                        self._tts_skip_run = 0
+                    continue
+                self._tts_skip_run = 0
+
+                t0 = time.time()
+                lag = max(0.0, age)
+                base_speed = max(0.5, min(4.0, float(tts_cfg.get("speed", 1.2))))
+                spk = int(item.get("speaker", 0))
+                auto = bool(tts_cfg.get("auto_speed", False))
+                src_dur = float(item.get("src_dur") or 0.0)
+                hi = float(tts_cfg.get("auto_speed_max", 3.0))
+                lo = float(tts_cfg.get("auto_speed_min", 0.8))
+
+                # 智能积压调速：看「后面还排着几句」+「当前已滞后多久」决定倍率，
+                # 积压越多提速越明显；同传与非同传共用这条消费路径，两种模式都生效。
+                backlog_th = max(1, int(tts_cfg.get("backlog_threshold", 1)))
+                backlog_boost = float(tts_cfg.get("backlog_speed_boost", 1.35))
+                backlog = self.tts_q.qsize()
+                boost = (
+                    compute_backlog_boost(backlog, backlog_th, backlog_boost, lag)
+                    if backlog_on
+                    else 1.0
+                )
+                floor_speed = min(4.0, base_speed * boost)
+
+                speed = base_speed
+                note = ""
                 if auto and src_dur >= 0.6:
                     # 跟随原声：先按基准语速合成，量出真实播报时长，再按原句时长反推目标语速。
-                    # 只合成一次 + 必要时再合成一次，比"先估算字数再合成"准得多。
                     probe = self.tts.synthesize(
                         item["text"], item["lang"], speed=base_speed, speaker=spk
                     )
@@ -3187,9 +3259,9 @@ class PipelineWorker:
                     target = base_speed * (spoken / want)
                     target = max(lo, min(hi, target))
                     # 积压时抬高下界：跟随原声也不能慢到越拖越远
-                    target = max(target, floor_speed)
+                    target = min(4.0, max(target, floor_speed))
                     tol = float(tts_cfg.get("auto_speed_tolerance", 0.12))
-                    if abs(target - base_speed) / base_speed > tol:
+                    if abs(target - base_speed) / base_speed > tol or target > base_speed + 0.01:
                         second = self.tts.synthesize(
                             item["text"], item["lang"], speed=target, speaker=spk
                         )
@@ -3201,17 +3273,16 @@ class PipelineWorker:
                             )
                         else:
                             res = probe
+                            speed = base_speed
                     else:
                         res = probe
                 else:
-                    # 未开跟随：播报追不上时提语速（同传的"压缩"做法），避免越拖越远。
-                    # 上限不能低于用户设定，否则 3.0x 会被"追速"逻辑反而降下来。
+                    # 单句滞后先兜底提一点，积压倍率优先（两者取大）
                     if lag > 6.0:
-                        speed = min(3.0, max(base_speed, base_speed * 1.45))
+                        speed = base_speed * 1.4
                     elif lag > 3.0:
-                        speed = min(3.0, max(base_speed, base_speed * 1.25))
-                    # 积压优先于单句滞后：欠的句子多就再多提一点
-                    speed = max(speed, floor_speed)
+                        speed = base_speed * 1.2
+                    speed = min(4.0, max(speed, floor_speed))
                     res = self.tts.synthesize(
                         item["text"], item["lang"], speed=speed, speaker=spk
                     )
@@ -3228,11 +3299,12 @@ class PipelineWorker:
                     self._speaking.clear()
                     if not self._stop.is_set():
                         self.bus.put(ev_status("监听中"))
-                speed_note = note or (
-                    "" if abs(speed - base_speed) < 1e-3 else f" · 追速 {speed:.2f}x"
-                )
-                if backlog_on and backlog >= backlog_th and abs(speed - base_speed) >= 1e-3:
-                    speed_note += f"（积压 {backlog} 句）"
+                speed_note = note
+                if not speed_note and abs(speed - base_speed) >= 0.02:
+                    speed_note = f" · 语速 {speed:.2f}x"
+                if backlog_on and backlog >= backlog_th:
+                    ratio = speed / base_speed if base_speed > 0 else 1.0
+                    speed_note += f"（积压 {backlog} 句，提速 {ratio:.2f} 倍）"
                 self.log(
                     f"播报 {len(audio) / sr:.1f}s · 合成 {tts_ms:.0f}ms · 出声滞后 {lag_ms:.0f}ms"
                     f" · 引擎 {engine}{speed_note}"
