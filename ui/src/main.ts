@@ -384,8 +384,14 @@ import { invoke } from "@tauri-apps/api/core";
         refreshState();
       }
       else if (st.status === "missing_components") {
-        missingLogged = false;
-        showMissingComponents(st.error || "未找到引擎组件");
+        // supervisor 在缺少组件时会每 1.2s 重试并上报一次；只在首次/弹窗关闭时刷新，
+        // 避免反复重绘组件列表与刷日志
+        setStatus("缺少组件", "error");
+        if (missingModal.classList.contains("hidden")) {
+          showMissingComponents(st.error || "未找到引擎组件");
+        } else if (!installingComponents && st.error && missingDetail.textContent.indexOf("组件目录") !== 0) {
+          missingDetail.textContent = st.error;
+        }
       }
       else if (st.status === "exited") { addLog("引擎进程已退出，正在尝试恢复 …", "warn"); setStatus("引擎重启中", "idle"); }
       else if (st.status === "restarting") addLog("引擎重启中（第 " + (st.retry || 1) + " 次）…", "warn");
