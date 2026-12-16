@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 import time
@@ -49,12 +50,32 @@ def main() -> int:
     args = ap.parse_args()
 
     files = sorted(
-        p for p in Path(args.assets_dir).iterdir()
-        if p.is_file() and p.suffix.lower() in (".zip", ".bin")
+        (p for p in Path(args.assets_dir).iterdir()
+         if p.is_file() and p.suffix.lower() in (".zip", ".bin")),
+        key=lambda p: p.stat().st_size,  # 先传小文件，尽快看到进度
     )
     if not files:
         print("没有可上传的资产（dist/release_assets/*.zip|*.bin）")
         return 1
+    # 跳过 Release 中已存在且大小一致的资产（支持中断后继续上传）
+    existing = {}
+    try:
+        r = subprocess.run(
+            ["gh", "api", f"repos/{args.repo}/releases/tags/{args.tag}"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if r.returncode == 0:
+            for a in json.loads(r.stdout).get("assets", []):
+                existing[a.get("name", "")] = a.get("size", -1)
+    except Exception as exc:
+        print(f"warn: 查询已上传资产失败（将全部重传）：{exc}", flush=True)
+    skipped = [p for p in files if existing.get(p.name) == p.stat().st_size]
+    files = [p for p in files if p not in skipped]
+    if skipped:
+        print("skip already uploaded: " + ", ".join(p.name for p in skipped), flush=True)
+    if not files:
+        print("所有资产均已上传完成")
+        return 0
     total = sum(p.stat().st_size for p in files)
     print(f"upload {len(files)} assets, {total/1073741824:.2f} GB, workers={args.workers}", flush=True)
     t_all = time.time()
