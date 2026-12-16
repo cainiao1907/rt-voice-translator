@@ -283,10 +283,28 @@ fn components_root() -> PathBuf {
     dir
 }
 
+fn required_file_sizes(c: &ComponentDef) -> HashMap<String, u64> {
+    let mut m: HashMap<String, u64> = HashMap::new();
+    for e in &c.entries {
+        if let EntryDef::File { target, size, .. } = e {
+            m.insert(target.clone(), *size);
+        }
+    }
+    m
+}
+
 fn component_missing_files(root: &Path, c: &ComponentDef) -> Vec<String> {
+    let sizes = required_file_sizes(c);
     c.files
         .iter()
-        .filter(|f| !root.join(f).is_file())
+        .filter(|f| match std::fs::metadata(root.join(f)) {
+            Ok(meta) if meta.is_file() => match sizes.get(*f) {
+                // HF 大文件按清单大小校验，避免把中断的半截文件当成已安装
+                Some(expected) => meta.len() != *expected,
+                None => false,
+            },
+            _ => true,
+        })
         .cloned()
         .collect()
 }
@@ -691,8 +709,38 @@ fn run_component_install(app: &AppHandle) -> Result<(), String> {
                     let url_list = entry_urls("", urls);
                     let dest = root.join(target);
                     let label = target.rsplit('/').next().unwrap_or(target.as_str());
-                    download_asset(&client, &dest, &url_list, *size, sha256, &ctx, base_done, label)?;
-                    base_done += *size;
+                    let already_ok = std::fs::metadata(&dest)
+                        .map(|m| m.is_file() && m.len() == *size)
+                        .unwrap_or(false);
+                    if already_ok {
+                        ctx.emit("download", label, base_done + *size, *size, *size);
+                        base_done += *size;
+                    } else {
+                        // 先下到临时文件，校验通过后再原子替换到目标路径，
+                        // 避免中断/部分写入被完整性检测误判为“已安装”
+                        let tmp_name: String = format!("file-{}.part", target.replace(['/', '\\'], "_"));
+                        let tmp = dl_dir.join(&tmp_name);
+                        download_asset(
+                            &client,
+                            &tmp,
+                            &url_list,
+                            *size,
+                            sha256,
+                            &ctx,
+                            base_done,
+                            label,
+                        )?;
+                        if let Some(parent) = dest.parent() {
+                            std::fs::create_dir_all(parent)
+                                .map_err(|e| format!("创建模型目录失败：{e}"))?;
+                        }
+                        if dest.exists() {
+                            let _ = std::fs::remove_file(&dest);
+                        }
+                        std::fs::rename(&tmp, &dest)
+                            .map_err(|e| format!("移动文件失败 {}：{e}", dest.display()))?;
+                        base_done += *size;
+                    }
                 }
                 EntryDef::Split {
                     target,
