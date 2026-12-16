@@ -126,6 +126,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "volume": 0.95,
         "max_chars": 300,
         "max_age_sec": 30,
+        "strip_annotations": True,  # 解释性括注/纠错只进字幕，不朗读
         "backlog_speed_enabled": True,
         "backlog_threshold": 1,
         "backlog_speed_boost": 1.35,

@@ -438,8 +438,10 @@ def judge_transcript(text: str, stats: Dict[str, Any], cfg: Dict[str, Any]) -> T
 
 _RE_MT_LABEL = re.compile(r"^\s*(?:译文|翻译|中文|中文译文)\s*[:：]\s*")
 # 解释性括注：混元爱写「（即…）」「（也就是…）」，字幕里很碍眼；正常括注保留
-_RE_MT_EXPLAIN = re.compile(r"[（(]\s*(?:即|也就是|意为|意思是|表示|指的是|指)[^）)]*[）)]")
 _RE_MT_SEMI = re.compile(r"[；;]")
+# 解释性括注 / 注释段：只进字幕，不进 TTS（见 speak_text_of）
+_RE_PAREN_ANY = re.compile(r"[（(][^（）()]*[）)]")
+_RE_NOTE_LINE = re.compile(r"^\s*(?:注|说明|解释|备注|更正|译注)\s*[:：]")
 
 
 def cleanup_old_logs(days: int = 7) -> int:
@@ -503,18 +505,17 @@ def humanize_error(exc: BaseException) -> str:
 
 
 def clean_translation(text: str) -> str:
-    """清洗译文里的模型赘余，专治混元的三个毛病。
+    """清洗译文里的模型赘余，**保留解释性括注**（只显示不朗读，见 speak_text_of）。
 
     实测混元会输出：`修理；修复；解决；安排`（多译法罗列）、
-    `错误得如此"自信"（即模型坚信自己的预测是正确的）`（解释性括注）、
     `推出一款速度更快的产品……`（结尾省略号）。
-    清洗要保守：只处理明确的赘余形态，正常括注和分号不动。
+    清洗要保守：只处理明确的赘余形态，括注和正常分号不动——
+    括注里的解释/上下文纠错对用户理解有价值，字幕保留、播报时再剥掉。
     """
     t = (text or "").strip()
     if not t:
         return t
     t = _RE_MT_LABEL.sub("", t)
-    t = _RE_MT_EXPLAIN.sub("", t)
     # 多译法罗列：整句由 2 个以上短词用分号堆成，且没有其他标点 → 只留第一个
     parts = [p.strip() for p in _RE_MT_SEMI.split(t) if p.strip()]
     if (
@@ -524,6 +525,44 @@ def clean_translation(text: str) -> str:
     ):
         t = parts[0]
     t = t.rstrip("…").rstrip(".").strip()
+    return t
+
+
+def speak_text_of(text: str, strip_annotations: bool = True) -> str:
+    """生成「只用于 TTS 朗读」的译文：解释性内容只显示不朗读。
+
+    规则（strip_annotations=True 时）：
+    1. 任何括注 `（…）` / `(…)` 整体剥掉 —— 模型的解释、术语对照、
+       上下文纠错几乎都在括号里，念出来又长又打断语义；
+    2. `注：…` / `说明：…` / `更正：…` 等独立解释分句整段剥掉；
+    3. 剥完只剩标点/空白视为"整句都是解释"，返回空串 —— 字幕照常显示，
+       但不入 TTS 队列（不朗读）。
+    """
+    t = (text or "").strip()
+    if not t:
+        return ""
+    if strip_annotations:
+        t = _RE_PAREN_ANY.sub("", t)
+        # 按换行/分号拆分并保留分隔符，丢掉解释段及其前面的分隔符
+        parts = re.split(r"([\n;；])", t)
+        kept: List[str] = []
+        drop_sep = False
+        for i, seg in enumerate(parts):
+            if i % 2 == 1:  # 分隔符
+                if not drop_sep:
+                    kept.append(seg)
+                continue
+            if seg.strip() and _RE_NOTE_LINE.match(seg.strip()):
+                if kept and kept[-1] in ("\n", ";", "；"):
+                    kept.pop()
+                drop_sep = True
+            else:
+                drop_sep = False
+                kept.append(seg)
+        t = "".join(kept)
+    # 清理剥括号留下的空壳与孤立标点
+    t = re.sub(r"[ \t]+", " ", t).strip()
+    t = t.strip("，、；;,.。！？!?…— ").strip()
     return t
 
 
@@ -2887,6 +2926,10 @@ class PipelineWorker:
                 delta_tgt = full_tgt[m:].strip()
         # 未说完时模型爱加省略号，TTS 读到会莫名停顿，去掉结尾的
         delta_tgt = delta_tgt.rstrip("…").rstrip(".").strip()
+        # 解释/纠错括注只进字幕，不进播报
+        speak_tgt = speak_text_of(
+            delta_tgt, bool(self.cfg.get("tts", {}).get("strip_annotations", True))
+        )
         self._simul_tgt_prev = full_tgt
         self._simul_committed = stable
         self._simul_committed_norm = stable_norm
@@ -2920,10 +2963,10 @@ class PipelineWorker:
             f" | 新增译文：{delta_tgt[:30]}"
         )
 
-        if self.opt.speak:
+        if self.opt.speak and speak_tgt:
             self.tts_q.put_drop(
                 {
-                    "text": delta_tgt,
+                    "text": speak_tgt,
                     "lang": self.opt.target_lang,
                     "t_end": now,
                     "speaker": self._last_spk,
@@ -3067,6 +3110,10 @@ class PipelineWorker:
                 full_tgt = clean_translation(full_tgt)
                 m = common_prefix_len(full_tgt, prev_tgt) if prev_tgt else 0
                 delta_tgt = full_tgt[m:].strip().rstrip("…").rstrip(".").strip()
+                # 解释/纠错括注只进字幕，不进播报
+                speak_tgt = speak_text_of(
+                    delta_tgt, bool(self.cfg.get("tts", {}).get("strip_annotations", True))
+                )
                 # 整段定稿，记入上下文供后续句子接续
                 self._ctx_push(text, full_tgt)
                 if not delta_tgt:
@@ -3098,10 +3145,10 @@ class PipelineWorker:
                     f"同传收尾 · 翻译 {mt_ms:.0f}ms"
                     f" | 补播：{delta_tgt[:30]}"
                 )
-                if self.opt.speak:
+                if self.opt.speak and speak_tgt:
                     self.tts_q.put_drop(
                         {
-                            "text": delta_tgt,
+                            "text": speak_tgt,
                             "lang": self.opt.target_lang,
                             "t_end": t_end,
                             "speaker": spk,
@@ -3116,6 +3163,8 @@ class PipelineWorker:
         # 语音段总时长按字数比例分给各句，供「跟随原声语速」使用
         seg_total_sec = len(audio) / TARGET_SR * simul_ratio
         chars_total = sum(max(1, len(s)) for s in sentences) or 1
+        # 解释/纠错括注只进字幕，不进播报（tts.strip_annotations 控制，默认开）
+        strip_ann = bool(self.cfg.get("tts", {}).get("strip_annotations", True))
 
         for idx, sent in enumerate(sentences):
             t1 = time.time()
@@ -3150,6 +3199,7 @@ class PipelineWorker:
                 break
             mt_ms = (time.time() - t1) * 1000.0
             translated = clean_translation(translated)
+            speak_tgt = speak_text_of(translated, strip_ann)
             # 本句定稿 → 记入上下文，供同段后续句子接续指代
             self._ctx_push(sent, translated)
 
@@ -3163,7 +3213,7 @@ class PipelineWorker:
                         "mt_ms": mt_ms,
                         "tts_ms": 0.0,
                         "total_ms": (time.time() - t_end) * 1000.0,
-                        "queued": bool(self.opt.speak and translated),
+                        "queued": bool(self.opt.speak and speak_tgt),
                         "seg_index": idx + 1,
                         "seg_total": len(sentences),
                         "speaker": spk + 1,
@@ -3177,10 +3227,10 @@ class PipelineWorker:
                 f" | {sent[:40]} → {translated[:40]}"
             )
 
-            if self.opt.speak and translated:
+            if self.opt.speak and speak_tgt:
                 sent_sec = seg_total_sec * max(1, len(sent)) / chars_total
                 dropped = self.tts_q.put_drop(
-                    {"text": translated, "lang": self.opt.target_lang,
+                    {"text": speak_tgt, "lang": self.opt.target_lang,
                      "t_end": t_end, "speaker": spk, "src_dur": sent_sec}
                 )
                 if dropped:

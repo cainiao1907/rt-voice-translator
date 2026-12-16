@@ -10,7 +10,7 @@
 
 - **实时同声传译**：流式 VAD 断句 + faster-whisper `large-v3-turbo`（CUDA 或自动降级 CPU）；按句显示原文/译文/耗时卡片。
 - **本地翻译（llama.cpp）**：主翻译模型 `Hy-MT3-7B`（Q4_K_M）+ 同传增量小模型 `StreamRevise-1.8B`；支持普通翻译与同声传译、术语表保护、上下文提示；也可切换云 API（OpenAI 兼容协议 / DeepL）或 Ollama。
-- **语音播报**：Kokoro-82M（英）/ Windows OneCore（中文多音色）/ SAPI 兜底；语速下拉可选（0.75x–4.0x），支持同时朗读译文、按说话人分音色、跟随原声语速、**智能积压提速**（按排队句数与滞后时长自动提速，积压越多越快，尽量不跳过任何一句）。
+- **语音播报**：Kokoro-82M（英）/ Windows OneCore（中文多音色）/ SAPI 兜底；语速下拉可选（0.75x–4.0x），支持同时朗读译文、按说话人分音色、跟随原声语速、**智能积压提速**（按排队句数与滞后时长自动提速，积压越多越快，尽量不跳过任何一句）。**解释性括注 / 「注：」「更正：」等内容只显示在字幕中，TTS 不朗读**（`tts.strip_annotations`，默认开启）。
 - **模型下拉选择**：翻译模型、会议纪要模型都从下拉列表选择（自动扫描 `models/llm/*.gguf` / Ollama 模型 / 云 API 预设模型），支持一键刷新；切换引擎自动切换对应模型列表。
 - **说话人分离**：CAM++ 声纹嵌入（CPU），标注说话人并分音色播报。
 - **录制与导出**：录制字幕为 TXT + SRT；按住 / 点击停止录制后自动生成会议纪要。
@@ -27,12 +27,12 @@
 
 | 文件 | 说明 |
 |---|---|
-| `RT.Voice.Translator_0.2.0_x64-setup.exe` | 轻量安装器（约 2 MB），仅包含程序壳 |
+| `RT.Voice.Translator_0.2.1_x64-setup.exe` | 轻量安装器（约 2 MB），仅包含程序壳 |
 | `engine-01.zip`、`engine-02.zip`、`runtime-01.zip`、`tts-01.zip` | 自托管组件分卷（引擎+运行库+TTS，共约 3.2 GB，向导自动下载）；其余模型由向导直连 HuggingFace 上游获取 |
 
 **安装步骤**
 
-1. 双击 `RT.Voice.Translator_0.2.0_x64-setup.exe` 安装（默认装到 `%LOCALAPPDATA%\RT Voice Translator`，无需管理员权限）。
+1. 双击 `RT.Voice.Translator_0.2.1_x64-setup.exe` 安装（默认装到 `%LOCALAPPDATA%\RT Voice Translator`，无需管理员权限）。
 2. 启动后会出现「安装必需组件」向导，列出缺失组件及大小（合计约 15 GB）：
 
    ![首次安装向导](docs/images/preview-install-wizard.png)
@@ -138,16 +138,16 @@ python -m venv .venv
 cd ui && npm install && cd ..
 cd src-tauri
 ..\ui\node_modules\.bin\tauri build --bundles nsis
-# 产物：src-tauri/target/release/bundle/nsis/RT Voice Translator_0.2.0_x64-setup.exe
+# 产物：src-tauri/target/release/bundle/nsis/RT Voice Translator_0.2.1_x64-setup.exe
 ```
 
 **构建组件分卷与清单**（需要先把大模型放到 `models/llm/`、`cache/whisper/`、`cache/tts/`、`cache/speaker/`，并把 `runtime/llama` 放到绿色包目录）：
 
 ```powershell
-.venv\Scripts\python.exe scripts\build_components_release.py --repo <owner>/<repo> --tag v0.2.0
+.venv\Scripts\python.exe scripts\build_components_release.py --repo <owner>/<repo> --tag v0.2.1
 # 生成 components/manifest.json（模型指向 HuggingFace 上游，仅 engine/runtime/tts 重新打包为 Release 分卷）
 # 重新执行第 4 步，将新 manifest 嵌入安装器，然后上传资产到 GitHub Release
-.venv\Scripts\python.exe scripts\upload_release_assets.py --repo <owner>/<repo> --tag v0.2.0 --workers 5
+.venv\Scripts\python.exe scripts\upload_release_assets.py --repo <owner>/<repo> --tag v0.2.1 --workers 5
 ```
 
 > 若本次只更新了引擎（runtime / tts 未变），Release 只需上传 `RT.Voice.Translator_<ver>_x64-setup.exe`、`engine-01.zip`、`engine-02.zip`；manifest 中 runtime / tts 的 URL 指向上一个版本的资产即可（v0.2.0 已按此处理）。
