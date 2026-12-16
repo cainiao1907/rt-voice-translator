@@ -1,0 +1,38 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# Node / Rust 构建产物
+ui/node_modules/
+ui/dist/
+src-tauri/target/
+build/
+
+# 发布与运行产物 / 大文件（模型与引擎不进仓库，由 GitHub Release 组件资产分发）
+dist/
+vendor/
+models/
+cache/
+logs/
+data/
+*.log
+
+# 本地个人配置（设备索引、可选云 API Key 等）
+config.json
+
+# 测试 / 临时
+.e2e/
+.tmp/
+.webview2*/
+*.bak
+*.miora
+
+# 内部与 IDE
+.workbuddy/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+reports/

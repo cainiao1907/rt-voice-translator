@@ -1,0 +1,45 @@
+# -*- coding: utf-8 -*-
+# D:\rt_voice_translator\requirements.txt
+# 安装：.venv\Scripts\python.exe -m pip install -r requirements.txt
+# 说明：Python 3.10 / 3.11 均可，本项目实测 Python 3.11.16。
+#       GPU 推理依赖 ctranslate2 自带的 CUDA 库探测，需已装 NVIDIA 驱动（RTX 4060 Ti 实测可用）。
+
+# ---- 音频采集与播放 ----
+sounddevice==0.5.6
+soundfile==0.14.0
+numpy==2.4.6
+
+# ---- ASR：faster-whisper（CUDA + int8_float16 量化）----
+faster-whisper==1.2.1
+ctranslate2==4.9.2
+huggingface-hub==2.6.0
+
+# ctranslate2 走 CUDA 需要 cublas64_12.dll / cudnn_ops64_9.dll。
+# 机器未装 CUDA Toolkit 时用下面两个 pip 包补齐（本项目实测必须，否则回退 CPU）。
+# 只想跑 CPU 推理可删掉这两行，程序会自动降级到 int8 CPU。
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cudnn-cu12==9.29.0.40
+
+# ---- 翻译：本地 Ollama HTTP 接口 ----
+requests==2.34.2
+
+# ---- TTS 主引擎：Kokoro-82M（ONNX Runtime，跑 CPU，不占显存）----
+kokoro-onnx==0.6.1
+onnxruntime==1.32.0
+phonemizer==3.6.0
+espeakng-loader==0.2.4
+
+# ---- TTS 兜底引擎：Windows SAPI5 ----
+pyttsx3==2.99
+pywin32==312
+comtypes==1.5.0
+
+# ---- TTS 多音色：Windows OneCore（WinRT），能发出中文男声 ----
+winsdk==1.0.0b10
+
+# ---- 托盘图标（关闭窗口后继续在后台运行）----
+pystray==0.19.5
+pillow==13.0.0
+
+# ---- 说话人分离（CAM++ 音色嵌入，CPU）----
+sherpa-onnx==2.0.3

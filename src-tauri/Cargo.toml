@@ -1,0 +1,31 @@
+[package]
+name = "rt-translator"
+version = "0.1.0"
+description = "实时语音翻译客户端（Tauri 壳 + Python sidecar）"
+edition = "2021"
+
+[features]
+# 生产构建必须启用：内嵌 frontendDist 资源（否则 tauri 仍走 devUrl 开发服务器）
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "2"
+# 单实例：重复双击聚焦已有窗口
+tauri-plugin-single-instance = "2"
+# 窗口位置/大小记忆
+tauri-plugin-window-state = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 组件在线安装：下载/校验/解压
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

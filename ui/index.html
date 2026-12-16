@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>实时语音翻译</title>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand"><span class="brand-dot"></span>实时语音翻译</div>
+  <div class="status" id="status"><span class="status-dot idle"></span><span id="status-text">空闲</span></div>
+  <div class="actions">
+    <button id="btn-record" class="btn btn-secondary">录制</button>
+    <button id="btn-summary" class="btn btn-secondary">会议纪要</button>
+    <button id="btn-pause" class="btn btn-secondary" disabled>暂停</button>
+    <button id="btn-stop" class="btn btn-secondary" disabled>停止</button>
+    <button id="btn-start" class="btn btn-primary">开始翻译</button>
+  </div>
+  <button id="btn-settings" class="btn btn-ghost">设置</button>
+</header>
+
+<main class="layout">
+  <section class="subtitles" id="subtitles">
+    <div class="empty" id="empty">
+      <div class="empty-mark">⌘</div>
+      <p class="empty-title">准备就绪</p>
+      <p class="empty-sub">选择设备与语言，点击「开始翻译」。字幕将在此实时滚动显示。</p>
+    </div>
+  </section>
+  <section class="log" id="log"></section>
+</main>
+
+<!-- ============ 设置抽屉 ============ -->
+<aside class="drawer" id="drawer">
+  <div class="drawer-head">
+    <h2>设置</h2>
+    <button id="btn-drawer-close" class="btn btn-ghost">关闭</button>
+  </div>
+  <div class="drawer-body">
+
+    <section class="card">
+      <h3>音频路由</h3>
+      <label class="field">
+        <span class="field-label">原声输入设备</span>
+        <div class="row">
+          <select id="sel-input"></select>
+          <button id="btn-refresh-dev" class="btn btn-secondary btn-sm">刷新</button>
+        </div>
+      </label>
+      <label class="field">
+        <span class="field-label">译文输出设备</span>
+        <div class="row">
+          <select id="sel-output"></select>
+          <button id="btn-test-out" class="btn btn-secondary btn-sm">测试</button>
+        </div>
+      </label>
+      <label class="check"><input id="chk-speak" type="checkbox" checked><span>同时朗读译文</span></label>
+      <p class="hint">Voicemeeter 场景：原声输入选虚拟输出线，译文输出选另一条虚拟输入线；切勿选「立体声混音」等回环设备，否则会回声死循环。</p>
+    </section>
+
+    <section class="card">
+      <h3>识别（ASR）</h3>
+      <label class="field"><span class="field-label">ASR 模型</span><select id="sel-asr"></select></label>
+      <label class="field"><span class="field-label">最长断句（秒）</span><input id="inp-maxseg" type="number" min="3" max="15" step="0.5"></label>
+      <label class="check"><input id="chk-partial" type="checkbox" checked><span>实时预览字幕（边说边出原文）</span></label>
+      <label class="check"><input id="chk-guard" type="checkbox" checked><span>过滤非语音 / 幻听</span></label>
+      <label class="check"><input id="chk-speaker" type="checkbox" checked><span>区分说话人（标注 + 分音色播报）</span></label>
+    </section>
+
+    <section class="card">
+      <h3>翻译</h3>
+      <div class="field-grid">
+        <label class="field"><span class="field-label">源语言</span><select id="sel-src"></select></label>
+        <label class="field"><span class="field-label">目标语言</span><select id="sel-tgt"></select></label>
+      </div>
+      <label class="field">
+        <span class="field-label">翻译引擎</span>
+        <div class="row">
+          <select id="sel-provider" class="grow-0"></select>
+          <input id="inp-model" type="text" placeholder="模型名">
+          <button id="btn-refresh-model" class="btn btn-secondary btn-sm">刷新</button>
+        </div>
+      </label>
+      <label class="check"><input id="chk-simul" type="checkbox"><span>同声传译（不等说完就翻译，改完需重开翻译）</span></label>
+    </section>
+
+    <section class="card">
+      <h3>合成（TTS）</h3>
+      <div class="field-grid">
+        <label class="field"><span class="field-label">TTS 引擎</span><select id="sel-tts"></select></label>
+        <label class="field"><span class="field-label">语速</span><input id="inp-speed" type="text" placeholder="1.2x"></label>
+      </div>
+      <div class="checks">
+        <label class="check"><input id="chk-auto-speed" type="checkbox"><span>跟随原声</span></label>
+        <label class="check"><input id="chk-backlog-speed" type="checkbox" checked><span>积压提速</span></label>
+      </div>
+      <label class="field"><span class="field-label">积压提速阈值（句）</span><input id="inp-backlog" type="number" min="1" max="8"></label>
+    </section>
+
+    <section class="card">
+      <h3>会议纪要</h3>
+      <div class="field-grid">
+        <label class="field"><span class="field-label">纪要引擎</span><select id="sel-sum-provider"></select></label>
+        <label class="field"><span class="field-label">纪要模型</span><input id="inp-sum-model" type="text" placeholder="qwen2.5-7b-Q4_K_M.gguf"></label>
+      </div>
+      <label class="check"><input id="chk-sum-auto" type="checkbox" checked><span>录制停止后自动生成纪要</span></label>
+    </section>
+
+    <section class="card">
+      <h3>数据与高级</h3>
+      <label class="field"><span class="field-label">最大积压句数</span><input id="inp-pending" type="number" min="1" max="10"></label>
+      <div class="row wrap">
+        <button id="btn-save" class="btn btn-primary">保存配置</button>
+        <button id="btn-export" class="btn btn-secondary">导出字幕</button>
+        <button id="btn-open-records" class="btn btn-secondary">录制目录</button>
+        <button id="btn-glossary" class="btn btn-secondary">术语表</button>
+        <button id="btn-quit" class="btn btn-secondary" title="退出程序（关闭窗口默认隐藏到托盘）">退出程序</button>
+      </div>
+    </section>
+
+  </div>
+</aside>
+<div class="scrim" id="scrim"></div>
+
+<!-- ============ 会议纪要模态 ============ -->
+<div class="modal hidden" id="summary-modal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>会议纪要</h2>
+      <button id="btn-summary-close" class="btn btn-ghost">关闭</button>
+    </div>
+    <div class="modal-body scroll" id="summary-body"></div>
+    <div class="modal-actions">
+      <span class="path-text" id="summary-path"></span>
+      <button id="btn-summary-download" class="btn btn-primary">下载 .md</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 导出字幕模态 ============ -->
+<div class="modal hidden" id="export-modal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>导出字幕</h2>
+      <button id="btn-export-close" class="btn btn-ghost">关闭</button>
+    </div>
+    <div class="modal-body scroll" id="export-list"></div>
+  </div>
+</div>
+
+<!-- ============ 术语表模态 ============ -->
+<div class="modal hidden" id="glossary-modal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>术语表</h2>
+      <button id="btn-glossary-close" class="btn btn-ghost">关闭</button>
+    </div>
+    <div class="modal-body">
+      <p class="hint">terms 放专有名词（人名/产品名/地名），译名强制生效；post_replace 放错译修正。改完点保存，下次开始翻译生效。</p>
+      <textarea id="glossary-text" class="code-area" spellcheck="false"></textarea>
+      <p class="path-text" id="glossary-path"></p>
+    </div>
+    <div class="modal-actions">
+      <span></span>
+      <button id="btn-glossary-save" class="btn btn-primary">保存术语表</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 首次安装：组件引导 ============ -->
+<div class="modal hidden" id="missing-modal">
+  <div class="modal-card guide-card">
+    <div class="modal-head">
+      <h2>安装必需组件</h2>
+    </div>
+    <div class="modal-body">
+      <p class="missing-lead">当前只安装了程序外壳。首次使用需要下载并安装语音识别、翻译、语音合成引擎与模型，安装完成后引擎会自动启动。</p>
+      <div class="guide-list" id="components-list"></div>
+      <div class="guide-progress hidden" id="guide-progress">
+        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+        <p class="progress-text" id="progress-text"></p>
+      </div>
+      <p class="hint" id="missing-detail"></p>
+      <p class="hint">已经下载过完整组件包（绿色版）？可直接选择包含 <code>engine</code> 文件夹的根目录。</p>
+    </div>
+    <div class="modal-actions guide-actions">
+      <button id="btn-choose-components" class="btn btn-secondary">选择已有组件目录…</button>
+      <button id="btn-install-components" class="btn btn-primary">一键下载并安装</button>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

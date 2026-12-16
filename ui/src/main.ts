@@ -1,0 +1,699 @@
+// @ts-nocheck
+// main.ts —— Tauri 前端主逻辑（由 webui/app.js 迁移：HTTP/SSE → Tauri IPC）
+import "./style.css";
+import { call, onEngineEvent, onEngineStatus } from "./bridge";
+import { save, open } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
+
+(function () {
+  "use strict";
+
+  var MAX_CARDS = 200;
+  var MAX_LOGS = 300;
+
+  var LANG_CHOICES = [
+    ["auto", "自动检测"], ["zh", "中文"], ["en", "英语"], ["ja", "日语"],
+    ["ko", "韩语"], ["ru", "俄语"], ["fr", "法语"], ["de", "德语"], ["es", "西班牙语"],
+  ];
+  var ASR_CHOICES = ["large-v3-turbo", "kotoba-v2.0", "large-v3", "medium", "small", "base"];
+  var MT_PROVIDERS = [["ollama", "本地 Ollama"], ["llamacpp", "本地 llama.cpp"], ["openai", "云 API"], ["deepl", "DeepL"]];
+  var TTS_ENGINES = [["auto", "自动 · 中One/英Kokoro"], ["onecore", "OneCore"], ["kokoro", "Kokoro-82M"], ["sapi", "SAPI"]];
+  var SUMMARY_PROVIDERS = [["llamacpp", "本地 llama.cpp"], ["ollama", "本地 Ollama"], ["openai", "云 API"], ["translator", "复用翻译模型"]];
+  var SPEAKERS = ["", "说话人1 ", "说话人2 ", "说话人3 ", "说话人4 ", "说话人5 ", "说话人6 "];
+
+  var $ = function (id) { return document.getElementById(id) as HTMLElement; };
+
+  var elSubtitles = $("subtitles"), elEmpty = $("empty"), elLog = $("log");
+  var elStatus = $("status"), elStatusDot = elStatus.querySelector(".status-dot"), elStatusText = $("status-text");
+  var btnStart = $("btn-start"), btnStop = $("btn-stop"), btnPause = $("btn-pause");
+  var btnRecord = $("btn-record"), btnSummary = $("btn-summary");
+  var drawer = $("drawer"), scrim = $("scrim");
+
+  var summaryModal = $("summary-modal"), summaryBody = $("summary-body"), summaryPath = $("summary-path");
+  var exportModal = $("export-modal"), exportList = $("export-list");
+  var glossaryModal = $("glossary-modal"), glossaryText = $("glossary-text") as HTMLTextAreaElement, glossaryPath = $("glossary-path");
+
+  var partialEl = null, recording = false;
+  var lastSummaryMd = "", lastSummaryPath = "";
+  var missingModal = $("missing-modal"), missingDetail = $("missing-detail");
+  var missingLogged = false;
+  var btnInstallComponents = $("btn-install-components");
+  var componentsList = $("components-list"), guideProgress = $("guide-progress");
+  var progressFill = $("progress-fill"), progressText = $("progress-text");
+  var componentsState = null, installingComponents = false;
+  var cfgAudio = null;
+
+  function applyAudioSelection() {
+    if (!cfgAudio) return;
+    var selIn = $("sel-input") as HTMLSelectElement, selOut = $("sel-output") as HTMLSelectElement;
+    if (cfgAudio.input_device_index != null) {
+      var vi = String(cfgAudio.input_device_index);
+      if (Array.prototype.some.call(selIn.options, function (o) { return o.value === vi; })) selIn.value = vi;
+    }
+    if (cfgAudio.output_device_index != null) {
+      var vo = String(cfgAudio.output_device_index);
+      if (Array.prototype.some.call(selOut.options, function (o) { return o.value === vo; })) selOut.value = vo;
+    }
+  }
+
+  // ---- 基础 ----
+  function setStatus(state, cls) {
+    elStatusText.textContent = state;
+    elStatusDot.className = "status-dot " + (cls || "idle");
+  }
+
+  function addLog(msg, level) {
+    var line = document.createElement("div");
+    line.className = "log-line" + (level && level !== "info" ? " " + level : "");
+    var t = new Date();
+    var ts = ("0" + t.getHours()).slice(-2) + ":" + ("0" + t.getMinutes()).slice(-2) + ":" + ("0" + t.getSeconds()).slice(-2);
+    line.textContent = "[" + ts + "] " + msg;
+    elLog.appendChild(line);
+    while (elLog.children.length > MAX_LOGS) elLog.removeChild(elLog.firstChild);
+    elLog.scrollTop = elLog.scrollHeight;
+  }
+
+  // ---- 旧 HTTP 路由 → sidecar 命令映射（保持既有调用点不变） ----
+  var ROUTES = {
+    "/api/config": ["update_config", function (b) { return { config: b || {} }; }],
+    "/api/start": ["start_pipeline", function () { return {}; }],
+    "/api/stop": ["stop_pipeline", function () { return {}; }],
+    "/api/pause": ["pause_toggle", function () { return {}; }],
+    "/api/record/start": ["start_record", function (b) { return b || {}; }],
+    "/api/record/stop": ["stop_record", function () { return {}; }],
+    "/api/summary": ["generate_summary", function () { return {}; }],
+    "/api/devices/test": ["test_device", function (b) { return b || {}; }],
+    "/api/glossary": ["save_glossary", function (b) { return { data: b || {} }; }],
+  };
+
+  function post(url, body, cb) {
+    var r = ROUTES[url];
+    if (!r) {
+      if (cb) cb({ ok: false, error: "未知接口：" + url });
+      return;
+    }
+    call(r[0], r[1](body))
+      .then(function (data) {
+        if (cb) cb(Object.assign({ ok: true }, data || {}));
+      })
+      .catch(function (err) {
+        var msg = err && err.message ? err.message : String(err);
+        if (cb) cb({ ok: false, error: msg });
+        else addLog("请求失败：" + msg, "error");
+      });
+  }
+
+  // ---- 文件保存（对话框 + Rust 写文件） ----
+  function saveTextFile(name, content) {
+    var ext = (name.split(".").pop() || "txt").toLowerCase();
+    return save({
+      defaultPath: name,
+      filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+    }).then(function (path) {
+      if (!path) return null;
+      return invoke("write_text_file", { path: path, content: content }).then(function () { return path; });
+    });
+  }
+
+  function downloadRecord(name) {
+    call("read_record_file", { name: name })
+      .then(function (d) { return saveTextFile(d.name, d.content); })
+      .then(function (p) { if (p) addLog("已导出 → " + p, "ok"); })
+      .catch(function (e) { addLog("导出失败：" + (e && e.message ? e.message : e), "error"); });
+  }
+
+  // ---- 字幕 ----
+  function clearPartial() { if (partialEl) { partialEl.remove(); partialEl = null; } }
+
+  function addSubtitle(ev) {
+    if (ev.partial) {
+      if (!partialEl) {
+        partialEl = document.createElement("div");
+        partialEl.className = "sub-card partial";
+        elSubtitles.appendChild(partialEl);
+      }
+      partialEl.innerHTML = "";
+      var s = document.createElement("div"); s.className = "sub-src"; s.textContent = ev.src || "";
+      var t = document.createElement("div"); t.className = "sub-tgt"; t.textContent = "…";
+      partialEl.appendChild(s); partialEl.appendChild(t);
+      scrollBottom();
+      return;
+    }
+    clearPartial();
+    if (elEmpty) { elEmpty.remove(); elEmpty = null; }
+
+    var card = document.createElement("div");
+    card.className = "sub-card" + (ev.failed ? " failed" : "");
+    if (ev.src) {
+      var src = document.createElement("div");
+      src.className = "sub-src";
+      src.textContent = (SPEAKERS[ev.speaker] || "") + (ev.lang ? "[" + ev.lang + "] " : "") + ev.src;
+      card.appendChild(src);
+    }
+    var tgt = document.createElement("div");
+    tgt.className = "sub-tgt";
+    tgt.textContent = ev.tgt || "";
+    card.appendChild(tgt);
+
+    var meta = document.createElement("div");
+    meta.className = "sub-meta";
+    var parts = [];
+    if (ev.asr_ms) parts.push("识别 " + Math.round(ev.asr_ms) + "ms");
+    if (ev.mt_ms) parts.push("翻译 " + Math.round(ev.mt_ms) + "ms");
+    if (ev.total_ms) parts.push("端到端 " + Math.round(ev.total_ms) + "ms");
+    meta.textContent = parts.join(" · ");
+    card.appendChild(meta);
+
+    elSubtitles.appendChild(card);
+    while (elSubtitles.children.length > MAX_CARDS) elSubtitles.removeChild(elSubtitles.firstChild);
+    scrollBottom();
+  }
+
+  function scrollBottom() { if (elSubtitles) elSubtitles.scrollTop = elSubtitles.scrollHeight; }
+
+  // ---- 录制状态 ----
+  function setRecordState(on, count) {
+    recording = !!on;
+    if (on) {
+      btnRecord.textContent = "停止录制 · " + (count || 0) + " 句";
+      btnRecord.classList.remove("btn-secondary");
+      btnRecord.classList.add("btn-recording");
+    } else {
+      btnRecord.textContent = "录制";
+      btnRecord.classList.remove("btn-recording");
+      btnRecord.classList.add("btn-secondary");
+    }
+  }
+
+  // ---- 抽屉 ----
+  function openDrawer() { drawer.classList.add("open"); scrim.classList.add("show"); }
+  function closeDrawer() { drawer.classList.remove("open"); scrim.classList.remove("show"); }
+
+  // ---- Markdown ----
+  function renderMarkdown(md) {
+    var lines = (md || "").split(/\r?\n/), html = "", inList = false;
+    function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+    function inline(s) { return esc(s).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>"); }
+    function closeList() { if (inList) { html += "</ul>"; inList = false; } }
+    lines.forEach(function (ln) {
+      if (/^\s*$/.test(ln)) { closeList(); return; }
+      var m;
+      if ((m = ln.match(/^###\s+(.*)$/))) { closeList(); html += "<h3>" + inline(m[1]) + "</h3>"; }
+      else if ((m = ln.match(/^##\s+(.*)$/))) { closeList(); html += "<h2>" + inline(m[1]) + "</h2>"; }
+      else if ((m = ln.match(/^#\s+(.*)$/))) { closeList(); html += "<h1>" + inline(m[1]) + "</h1>"; }
+      else if ((m = ln.match(/^\s*[-*]\s+(.*)$/))) { if (!inList) { html += "<ul>"; inList = true; } html += "<li>" + inline(m[1]) + "</li>"; }
+      else if ((m = ln.match(/^>\s?(.*)$/))) { closeList(); html += "<blockquote>" + inline(m[1]) + "</blockquote>"; }
+      else { closeList(); html += "<p>" + inline(ln) + "</p>"; }
+    });
+    closeList();
+    return html || "<p>（空）</p>";
+  }
+
+  function showSummary(md, path) {
+    lastSummaryMd = md || ""; lastSummaryPath = path || "";
+    summaryBody.innerHTML = renderMarkdown(md);
+    summaryPath.textContent = path || "";
+    summaryModal.classList.remove("hidden");
+    btnSummary.disabled = false; btnSummary.textContent = "会议纪要";
+    addLog("会议纪要已生成 → " + (path || ""), "ok");
+  }
+
+  function downloadSummary() {
+    if (!lastSummaryMd) return;
+    var name = lastSummaryPath ? lastSummaryPath.split(/[\\/]/).pop() : "会议纪要.md";
+    saveTextFile(name, lastSummaryMd)
+      .then(function (p) { if (p) addLog("纪要已保存 → " + p, "ok"); })
+      .catch(function (e) { addLog("保存纪要失败：" + (e && e.message ? e.message : e), "error"); });
+  }
+
+  // ---- 首次安装 / 缺少组件引导 ----
+  function fmtBytes(n) {
+    n = Number(n) || 0;
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB";
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+    if (n >= 1024) return (n / 1024).toFixed(0) + " KB";
+    return n + " B";
+  }
+
+  function renderComponents(status) {
+    if (!status || !Array.isArray(status.components)) return;
+    componentsState = status;
+    componentsList.innerHTML = "";
+    var totalMissing = 0;
+    status.components.forEach(function (c) {
+      var row = document.createElement("div");
+      row.className = "guide-item";
+      var main = document.createElement("div");
+      main.className = "gi-main";
+      var title = document.createElement("div");
+      title.className = "gi-title";
+      title.textContent = c.title || c.id;
+      main.appendChild(title);
+      if (c.note) {
+        var sub = document.createElement("div");
+        sub.className = "gi-sub";
+        sub.textContent = c.note;
+        main.appendChild(sub);
+      }
+      var st = document.createElement("span");
+      st.className = "gi-state " + (c.installed ? "ok" : "wait");
+      st.textContent = c.installed ? "已安装" : ("待安装 · " + fmtBytes(c.size));
+      row.appendChild(main);
+      row.appendChild(st);
+      componentsList.appendChild(row);
+      if (!c.installed) totalMissing += (c.size || 0);
+    });
+    btnInstallComponents.disabled = installingComponents || totalMissing <= 0;
+    if (!installingComponents) {
+      btnInstallComponents.textContent = totalMissing > 0
+        ? ("一键下载并安装（约 " + fmtBytes(totalMissing) + "）")
+        : "组件已齐全";
+    }
+  }
+
+  function refreshComponentsInfo() {
+    invoke("components_status").then(function (r: any) {
+      if (!r) return;
+      renderComponents(r);
+      if (r.root) missingDetail.textContent = "组件目录：" + r.root;
+    }).catch(function () {});
+  }
+
+  function showMissingComponents(msg) {
+    setStatus("缺少组件", "error");
+    if (msg) missingDetail.textContent = msg;
+    missingModal.classList.remove("hidden");
+    refreshComponentsInfo();
+    if (!missingLogged) {
+      missingLogged = true;
+      addLog("引擎组件未就绪：可一键下载安装，或选择已有的完整组件目录", "warn");
+    }
+  }
+
+  function onComponentsProgress(p) {
+    if (!p) return;
+    guideProgress.classList.remove("hidden");
+    var done = Number(p.done) || 0, total = Number(p.total) || 0;
+    var pct = total > 0 ? Math.min(100, done * 100 / total) : 0;
+    progressFill.style.width = pct.toFixed(1) + "%";
+    var phaseMap = { start: "准备下载", download: "下载中", verify: "校验中", extract: "解压中", done: "安装完成" };
+    var ph = phaseMap[p.phase] || p.phase || "";
+    var text = ph + (p.title ? " · " + p.title : "") + (p.file ? " · " + p.file : "");
+    if (total > 0) {
+      text += "（" + fmtBytes(done) + " / " + fmtBytes(total) + "，" + pct.toFixed(1) + "%）";
+    }
+    progressText.textContent = text;
+  }
+
+  function installComponents() {
+    if (installingComponents) return;
+    installingComponents = true;
+    btnInstallComponents.disabled = true;
+    btnInstallComponents.textContent = "正在安装 …";
+    guideProgress.classList.remove("hidden");
+    progressFill.style.width = "0%";
+    progressText.textContent = "正在准备下载清单 …";
+    addLog("开始下载并安装缺失组件 …", "info");
+    invoke("install_components").then(function (r: any) {
+      if (r && r.started === false) {
+        installingComponents = false;
+        btnInstallComponents.disabled = false;
+      }
+    }).catch(function (e) {
+      installingComponents = false;
+      btnInstallComponents.disabled = false;
+      var msg = e && e.message ? e.message : String(e);
+      addLog("启动组件安装失败：" + msg, "error");
+      progressText.textContent = msg;
+      refreshComponentsInfo();
+    });
+  }
+
+  function chooseComponentsDir() {
+    open({ directory: true, multiple: false, title: "选择组件目录（绿色包根目录）" })
+      .then(function (p) {
+        if (!p || typeof p !== "string") return;
+        return invoke("set_components_dir", { path: p }).then(function (r: any) {
+          if (r && r.ok) {
+            addLog("已选择组件目录：" + r.app_dir + "（等待引擎启动…）", "ok");
+            missingDetail.textContent = "已选择：" + r.app_dir;
+            if (r.missing && r.missing.length) {
+              addLog("组件提示：缺少 " + r.missing.join("、"), "warn");
+            }
+            refreshComponentsInfo();
+          }
+        });
+      })
+      .catch(function (e) {
+        var msg = e && e.message ? e.message : (typeof e === "string" ? e : JSON.stringify(e));
+        addLog("选择组件目录失败：" + msg, "error");
+        missingDetail.textContent = msg;
+      });
+  }
+
+  // ---- 事件流 ----
+  function connect() {
+    onEngineEvent(function (ev) { handleEvent(ev); });
+    listen("components-progress", function (e: any) { onComponentsProgress(e.payload); }).catch(function () {});
+    listen("components-done", function (e: any) {
+      var p = e.payload || {};
+      installingComponents = false;
+      if (p.ok) {
+        addLog("组件安装完成，正在启动引擎 …", "ok");
+        progressFill.style.width = "100%";
+        progressText.textContent = "组件安装完成，正在启动引擎 …";
+      } else {
+        var msg = p.error || "未知错误";
+        addLog("组件安装失败：" + msg, "error");
+        progressText.textContent = "安装失败：" + msg;
+      }
+      refreshComponentsInfo();
+    }).catch(function () {});
+    onEngineStatus(function (st) {
+      if (!st || !st.status) return;
+      if (st.status === "ready") {
+        missingLogged = false;
+        installingComponents = false;
+        missingModal.classList.add("hidden");
+        guideProgress.classList.add("hidden");
+        addLog("引擎已就绪", "ok");
+        // 启动竞态兜底：页面可能比侧车先加载完，就绪后补拉一次配置与设备
+        loadDevices();
+        loadConfig();
+        refreshState();
+      }
+      else if (st.status === "missing_components") {
+        missingLogged = false;
+        showMissingComponents(st.error || "未找到引擎组件");
+      }
+      else if (st.status === "exited") { addLog("引擎进程已退出，正在尝试恢复 …", "warn"); setStatus("引擎重启中", "idle"); }
+      else if (st.status === "restarting") addLog("引擎重启中（第 " + (st.retry || 1) + " 次）…", "warn");
+      else if (st.status === "failed") { addLog("引擎多次重启失败，请重新打开程序", "error"); setStatus("引擎离线", "error"); }
+    });
+  }
+
+  function handleEvent(ev) {
+    if (!ev || !ev.type) return;
+    if (ev.type === "status") {
+      var map = { "监听中": ["listening", "监听中"], "翻译播报中": ["speaking", "翻译播报中"], "错误": ["error", "错误"], "已暂停": ["idle", "已暂停"], "空闲": ["idle", "空闲"] };
+      var s = map[ev.state] || ["idle", ev.state];
+      setStatus(s[1], s[0]);
+    } else if (ev.type === "log") {
+      addLog(ev.msg, ev.level);
+    } else if (ev.type === "subtitle") {
+      addSubtitle(ev);
+    } else if (ev.type === "partial_clear") {
+      clearPartial();
+    } else if (ev.type === "record_state") {
+      setRecordState(ev.recording, ev.count);
+    } else if (ev.type === "summary_done") {
+      showSummary(ev.markdown, ev.path);
+    } else if (ev.type === "summary_error") {
+      addLog("生成纪要失败：" + ev.error, "error");
+      btnSummary.disabled = false; btnSummary.textContent = "会议纪要";
+    }
+  }
+
+  // ---- 下拉框 ----
+  function fillSelect(sel, choices, val) {
+    sel.innerHTML = "";
+    choices.forEach(function (c) {
+      var o = document.createElement("option");
+      o.value = c[0]; o.textContent = c[1]; sel.appendChild(o);
+    });
+    if (val != null) sel.value = val;
+  }
+
+  // ---- 载入设备 ----
+  function loadDevices() {
+    call("list_devices").then(function (d) {
+      var selIn = $("sel-input") as HTMLSelectElement, selOut = $("sel-output") as HTMLSelectElement;
+      selIn.innerHTML = ""; selOut.innerHTML = "";
+      d.inputs.forEach(function (dev) {
+        var o = document.createElement("option");
+        o.value = dev.index; o.textContent = "#" + dev.index + " " + dev.name; selIn.appendChild(o);
+      });
+      d.outputs.forEach(function (dev) {
+        var o = document.createElement("option");
+        o.value = dev.index; o.textContent = "#" + dev.index + " " + dev.name; selOut.appendChild(o);
+      });
+      applyAudioSelection();
+    }).catch(function () {});
+  }
+
+  // ---- 载入配置 ----
+  function loadConfig() {
+    call("get_config").then(function (cfg) {
+      var mt = cfg.mt || {}, asr = cfg.asr || {}, tts = cfg.tts || {}, sp = cfg.speaker || {}, q = cfg.queue || {}, sm = cfg.summary || {};
+      fillSelect($("sel-src"), LANG_CHOICES, mt.source_lang || "auto");
+      fillSelect($("sel-tgt"), LANG_CHOICES.filter(function (c) { return c[0] !== "auto"; }), mt.target_lang || "zh");
+      fillSelect($("sel-asr"), ASR_CHOICES.map(function (v) { return [v, v]; }), asr.model || "large-v3-turbo");
+      fillSelect($("sel-provider"), MT_PROVIDERS, mt.provider || "ollama");
+      fillSelect($("sel-tts"), TTS_ENGINES, tts.engine || "auto");
+      fillSelect($("sel-sum-provider"), SUMMARY_PROVIDERS, sm.provider || "llamacpp");
+
+      $("inp-model").value = (mt.provider === "ollama") ? (mt.model || "") : (mt.provider === "llamacpp" ? (mt.llamacpp_model || "") : (mt.cloud_model || ""));
+      $("inp-maxseg").value = asr.max_segment_sec != null ? asr.max_segment_sec : 8;
+      $("chk-partial").checked = asr.partial_enabled !== false;
+      $("chk-guard").checked = asr.hallucination_guard !== false;
+      $("chk-speaker").checked = sp.enabled !== false;
+      $("chk-simul").checked = !!asr.simul_mode;
+      $("chk-speak").checked = tts.enabled !== false;
+      $("inp-speed").value = (tts.speed != null ? tts.speed : 1.2) + "x";
+      $("chk-auto-speed").checked = !!tts.auto_speed;
+      $("chk-backlog-speed").checked = tts.backlog_speed_enabled !== false;
+      $("inp-backlog").value = tts.backlog_threshold != null ? tts.backlog_threshold : 2;
+      $("inp-sum-model").value = sm.model || "qwen2.5-7b-Q4_K_M.gguf";
+      $("chk-sum-auto").checked = sm.enabled !== false;
+      $("inp-pending").value = q.max_pending != null ? q.max_pending : 6;
+
+      if (cfg.audio) {
+        cfgAudio = cfg.audio;
+        applyAudioSelection();
+      }
+    }).catch(function () {});
+  }
+
+  // ---- 收集配置 ----
+  function collectConfig() {
+    var provider = $("sel-provider").value;
+    var modelVal = $("inp-model").value.trim();
+    var cfg = {
+      audio: {
+        input_device_index: $("sel-input").value === "" ? null : parseInt($("sel-input").value, 10),
+        output_device_index: $("sel-output").value === "" ? null : parseInt($("sel-output").value, 10),
+      },
+      asr: {
+        model: $("sel-asr").value,
+        asr_model: $("sel-asr").value,
+        max_segment_sec: parseFloat($("inp-maxseg").value) || 8,
+        partial_enabled: $("chk-partial").checked,
+        hallucination_guard: $("chk-guard").checked,
+        simul_mode: $("chk-simul").checked,
+      },
+      speaker: { enabled: $("chk-speaker").checked },
+      mt: {
+        source_lang: $("sel-src").value,
+        target_lang: $("sel-tgt").value,
+        provider: provider,
+      },
+      tts: {
+        enabled: $("chk-speak").checked,
+        engine: $("sel-tts").value,
+        speed: parseFloat($("inp-speed").value) || 1.2,
+        auto_speed: $("chk-auto-speed").checked,
+        backlog_speed_enabled: $("chk-backlog-speed").checked,
+        backlog_threshold: parseInt($("inp-backlog").value, 10) || 2,
+      },
+      summary: {
+        provider: $("sel-sum-provider").value,
+        model: $("inp-sum-model").value.trim() || "qwen2.5-7b-Q4_K_M.gguf",
+        enabled: $("chk-sum-auto").checked,
+      },
+      queue: { max_pending: parseInt($("inp-pending").value, 10) || 6 },
+    };
+    if (provider === "ollama") cfg.mt.model = modelVal || "hy-mt3:7b";
+    else if (provider === "llamacpp") cfg.mt.llamacpp_model = modelVal;
+    else cfg.mt.cloud_model = modelVal;
+    return cfg;
+  }
+
+  // ---- 状态同步 ----
+  function refreshState() {
+    call("get_state").then(function (s) {
+      setRecordState(s.recording, s.record_count);
+      if (s.running) {
+        btnStart.disabled = true; btnStop.disabled = false; btnPause.disabled = false;
+        btnPause.textContent = s.paused ? "继续" : "暂停";
+        setStatus(s.status, s.paused ? "idle" : "listening");
+      } else {
+        btnStart.disabled = false; btnStop.disabled = true; btnPause.disabled = true;
+        btnPause.textContent = "暂停"; setStatus("空闲", "idle");
+      }
+    }).catch(function () {});
+  }
+
+  // ---- 导出字幕 ----
+  function openExport() {
+    exportModal.classList.remove("hidden");
+    exportList.innerHTML = "<p class='hint'>加载中 …</p>";
+    call("list_record_files").then(function (d) {
+      if (!d.files || !d.files.length) { exportList.innerHTML = "<p class='hint'>还没有录制文件。先点「录制」录一段。</p>"; return; }
+      exportList.innerHTML = "";
+      d.files.forEach(function (f) {
+        var row = document.createElement("div");
+        row.className = "file-row";
+        var info = document.createElement("div");
+        info.className = "file-info";
+        var nameEl = document.createElement("div");
+        nameEl.className = "file-name";
+        nameEl.textContent = f.name;
+        var metaEl = document.createElement("div");
+        metaEl.className = "file-meta";
+        metaEl.textContent = f.mtime + " · " + Math.round(f.size / 1024) + " KB";
+        info.appendChild(nameEl);
+        info.appendChild(metaEl);
+        var btns = document.createElement("div");
+        btns.className = "file-btns";
+        var b1 = document.createElement("button");
+        b1.className = "btn btn-secondary btn-sm"; b1.textContent = "TXT";
+        b1.addEventListener("click", function () { downloadRecord(f.name); });
+        btns.appendChild(b1);
+        if (f.has_srt) {
+          var srtName = f.name.replace(/\.txt$/, ".srt");
+          var b2 = document.createElement("button");
+          b2.className = "btn btn-secondary btn-sm"; b2.textContent = "SRT";
+          b2.addEventListener("click", function () { downloadRecord(srtName); });
+          btns.appendChild(b2);
+        }
+        row.appendChild(info); row.appendChild(btns);
+        exportList.appendChild(row);
+      });
+    }).catch(function () { exportList.innerHTML = "<p class='hint'>加载失败。</p>"; });
+  }
+
+  // ---- 术语表 ----
+  function openGlossary() {
+    glossaryModal.classList.remove("hidden");
+    glossaryText.value = "加载中 …";
+    call("get_glossary").then(function (d) {
+      glossaryText.value = JSON.stringify(d.data || {}, null, 2);
+      glossaryPath.textContent = d.path || "";
+    }).catch(function () { glossaryText.value = "{}"; });
+  }
+
+  function saveGlossary() {
+    var data;
+    try { data = JSON.parse(glossaryText.value); }
+    catch (e) { addLog("术语表 JSON 格式错误：" + e.message, "error"); return; }
+    post("/api/glossary", data, function (r) {
+      if (r.ok) { addLog("术语表已保存 → " + r.path, "ok"); glossaryModal.classList.add("hidden"); }
+      else addLog("保存失败：" + r.error, "error");
+    });
+  }
+
+  // ---- 绑定 ----
+  $("btn-settings").addEventListener("click", openDrawer);
+  $("btn-drawer-close").addEventListener("click", closeDrawer);
+  scrim.addEventListener("click", closeDrawer);
+
+  btnStart.addEventListener("click", function () {
+    if (!$("sel-provider").value || !$("sel-asr").value) {
+      addLog("界面配置尚未加载完成，请稍候再试", "warn");
+      return;
+    }
+    post("/api/config", collectConfig(), function (r) {
+      if (!r.ok) { addLog("保存配置失败：" + r.error, "error"); return; }
+      post("/api/start", {}, function (r) {
+        if (r.ok) addLog("已开始翻译", "ok"); else addLog(r.error || "启动失败", "error");
+        refreshState();
+      });
+    });
+  });
+  btnStop.addEventListener("click", function () { post("/api/stop", {}, function () { addLog("已停止"); refreshState(); }); });
+  btnPause.addEventListener("click", function () { post("/api/pause", {}, function (r) { addLog(r.paused ? "已暂停" : "已继续"); refreshState(); }); });
+
+  btnRecord.addEventListener("click", function () {
+    if (recording) {
+      post("/api/record/stop", {}, function (r) {
+        if (!r.ok) addLog(r.error || "停止录制失败", "error");
+        else addLog("录制已保存（" + (r.count || 0) + " 句）", "ok");
+        refreshState();
+      });
+    } else {
+      post("/api/record/start", {}, function (r) {
+        if (r.ok) { setRecordState(true, 0); addLog("开始录制", "ok"); }
+        else addLog(r.error || "开始录制失败", "error");
+      });
+    }
+  });
+
+  btnSummary.addEventListener("click", function () {
+    btnSummary.disabled = true; btnSummary.textContent = "生成中 …";
+    post("/api/summary", {}, function (r) {
+      if (!r.ok) { addLog(r.error || "生成失败", "error"); btnSummary.disabled = false; btnSummary.textContent = "会议纪要"; }
+    });
+  });
+
+  $("btn-refresh-dev").addEventListener("click", function () { loadDevices(); addLog("已刷新设备列表"); });
+  $("btn-test-out").addEventListener("click", function () {
+    var idx = $("sel-output").value;
+    if (idx === "") return;
+    post("/api/devices/test", { index: parseInt(idx, 10) }, function (r) {
+      addLog(r.ok ? "已播放测试音" : r.error, r.ok ? "ok" : "error");
+    });
+  });
+  $("btn-refresh-model").addEventListener("click", function () {
+    call("list_models").then(function (d) {
+      var dl = document.getElementById("model-datalist");
+      if (!dl) { dl = document.createElement("datalist"); dl.id = "model-datalist"; document.body.appendChild(dl); $("inp-model").setAttribute("list", "model-datalist"); }
+      dl.innerHTML = "";
+      (d.models || []).forEach(function (m) { var o = document.createElement("option"); o.value = m; dl.appendChild(o); });
+      addLog("已刷新模型：" + (d.models || []).join(", "), "ok");
+    }).catch(function (e) { addLog("刷新模型失败：" + (e && e.message ? e.message : e), "error"); });
+  });
+  $("btn-save").addEventListener("click", function () {
+    post("/api/config", collectConfig(), function (r) {
+      if (r.ok) addLog("配置已保存", "ok"); else addLog("保存失败：" + r.error, "error");
+    });
+  });
+  $("btn-export").addEventListener("click", openExport);
+  $("btn-glossary").addEventListener("click", openGlossary);
+  $("btn-glossary-save").addEventListener("click", saveGlossary);
+  $("btn-quit").addEventListener("click", function () {
+    invoke("app_quit").catch(function () {});
+  });
+  $("btn-open-records").addEventListener("click", function () {
+    invoke("open_records_dir").catch(function (e) {
+      addLog("打开录制目录失败：" + (e && e.message ? e.message : e), "error");
+    });
+  });
+  $("btn-choose-components").addEventListener("click", chooseComponentsDir);
+  btnInstallComponents.addEventListener("click", installComponents);
+
+  $("btn-summary-close").addEventListener("click", function () { summaryModal.classList.add("hidden"); });
+  $("btn-summary-download").addEventListener("click", downloadSummary);
+  $("btn-export-close").addEventListener("click", function () { exportModal.classList.add("hidden"); });
+  $("btn-glossary-close").addEventListener("click", function () { glossaryModal.classList.add("hidden"); });
+
+  [summaryModal, exportModal, glossaryModal].forEach(function (m) {
+    m.addEventListener("click", function (e) { if (e.target === m) m.classList.add("hidden"); });
+  });
+
+  // ---- 启动 ----
+  connect();
+  invoke("components_status").then(function (r: any) {
+    if (!r) return;
+    renderComponents(r);
+    if (!r.ok) {
+      showMissingComponents(r.error || "未找到引擎组件");
+    } else if (r.missing && r.missing.length) {
+      addLog("组件提示：缺少 " + r.missing.join("、") + "（不影响启动，但翻译/纪要可能不可用）", "warn");
+    }
+  }).catch(function () {});
+  loadDevices();
+  loadConfig();
+  refreshState();
+  setInterval(refreshState, 3000);
+})();
