@@ -114,6 +114,7 @@
         <button id="btn-save" class="btn btn-primary">保存配置</button>
         <button id="btn-export" class="btn btn-secondary">导出字幕</button>
         <button id="btn-open-records" class="btn btn-secondary">录制目录</button>
+        <button id="btn-components" class="btn btn-secondary">组件完整性</button>
         <button id="btn-glossary" class="btn btn-secondary">术语表</button>
         <button id="btn-quit" class="btn btn-secondary" title="退出程序（关闭窗口默认隐藏到托盘）">退出程序</button>
       </div>
@@ -168,24 +169,28 @@
   </div>
 </div>
 
-<!-- ============ 首次安装：组件引导 ============ -->
+<!-- ============ 首次安装 / 组件完整性 ============ -->
 <div class="modal hidden" id="missing-modal">
   <div class="modal-card guide-card">
     <div class="modal-head">
-      <h2>安装必需组件</h2>
+      <h2 id="guide-title">安装必需组件</h2>
+      <button id="btn-guide-close" class="btn btn-ghost">稍后</button>
     </div>
     <div class="modal-body">
-      <p class="missing-lead">当前只安装了程序外壳。首次使用需要下载并安装语音识别、翻译、语音合成引擎与模型，安装完成后引擎会自动启动。</p>
-      <div class="guide-list" id="components-list"></div>
+      <p class="missing-lead">当前组件不完整。首次使用需要下载并安装语音识别、翻译、语音合成引擎与模型；安装完成后引擎会自动启动。</p>
       <div class="guide-progress hidden" id="guide-progress">
         <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
         <p class="progress-text" id="progress-text"></p>
       </div>
+      <div class="guide-list" id="components-list"></div>
       <p class="hint" id="missing-detail"></p>
-      <p class="hint">已经下载过完整组件包（绿色版）？可直接选择包含 <code>engine</code> 文件夹的根目录。</p>
+      <p class="hint">已经下载过完整组件包（绿色版）？可直接选择包含 <code>engine</code> 文件夹的根目录。也可随时在「设置 → 组件完整性」中查看安装状态。</p>
     </div>
     <div class="modal-actions guide-actions">
-      <button id="btn-choose-components" class="btn btn-secondary">选择已有组件目录…</button>
+      <div class="guide-actions-left">
+        <button id="btn-guide-refresh" class="btn btn-ghost">重新检测</button>
+        <button id="btn-choose-components" class="btn btn-secondary">选择已有组件目录…</button>
+      </div>
       <button id="btn-install-components" class="btn btn-primary">一键下载并安装</button>
     </div>
   </div>

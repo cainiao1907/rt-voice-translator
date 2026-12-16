@@ -2,16 +2,14 @@
   "version": "0.1.0",
   "repo": "cainiao1907/rt-voice-translator",
   "tag": "v0.1.0",
-  "generated_at": "2026-12-16T15:58:25+0800",
+  "generated_at": "2026-12-16T20:31:25+0800",
   "components": [
     {
       "id": "engine",
-      "title": "识别 / 翻译引擎与 CUDA 运行库",
-      "note": "Python 引擎（ASR / 翻译 / TTS 调度）+ CUDA 运行库",
+      "size": 2440207565,
       "files": [
         "engine/rt_engine.exe"
       ],
-      "size": 2440207565,
       "entries": [
         {
           "type": "zip",
@@ -27,16 +25,16 @@
           "size": 1017790737,
           "sha256": "966c2ef127a1e113c15b81a52d526ed784119c3a352c9c10a71a5bd1e329a8ad"
         }
-      ]
+      ],
+      "title": "识别 / 翻译引擎与 CUDA 运行库",
+      "note": "Python 引擎（ASR / 翻译 / TTS 调度）+ CUDA 运行库（GitHub Release 分卷）"
     },
     {
       "id": "runtime",
-      "title": "llama.cpp 运行库",
-      "note": "llama-server 推理服务（含 CUDA 13.5 / cuBLAS）",
+      "size": 844261997,
       "files": [
         "runtime/llama/llama-server.exe"
       ],
-      "size": 844261997,
       "entries": [
         {
           "type": "zip",
@@ -45,36 +43,88 @@
           "size": 844269913,
           "sha256": "724824ffddef0822f3c84fcdb711b7f2364690684518371bd91110696ee2a6f6"
         }
-      ]
+      ],
+      "title": "llama.cpp 运行库（CUDA 13.5）",
+      "note": "llama-server 推理服务（GitHub Release 分卷）"
     },
     {
       "id": "asr",
       "title": "语音识别模型 · Whisper large-v3-turbo",
-      "note": "faster-whisper large-v3-turbo（约 1.6 GB）",
-      "files": [
-        "cache/whisper/large-v3-turbo/model.bin"
-      ],
+      "note": "HuggingFace: deepdml/faster-whisper-large-v3-turbo-ct2（自动优先 hf-mirror 镜像）",
       "size": 1621665983,
+      "files": [
+        "cache/whisper/large-v3-turbo/model.bin",
+        "cache/whisper/large-v3-turbo/config.json",
+        "cache/whisper/large-v3-turbo/preprocessor_config.json",
+        "cache/whisper/large-v3-turbo/tokenizer.json",
+        "cache/whisper/large-v3-turbo/vocabulary.json"
+      ],
       "entries": [
         {
-          "type": "zip",
-          "name": "asr-01.zip",
-          "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.1.0/asr-01.zip",
-          "size": 1621666821,
-          "sha256": "0f409388d99ce0acc48c1305974a63d8019b379180df62bf6ef775186c1e560e"
+          "type": "file",
+          "target": "cache/whisper/large-v3-turbo/model.bin",
+          "source": "HuggingFace · deepdml/faster-whisper-large-v3-turbo-ct2",
+          "urls": [
+            "https://hf-mirror.com/deepdml/faster-whisper-large-v3-turbo-ct2/resolve/main/model.bin",
+            "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2/resolve/main/model.bin"
+          ],
+          "size": 1617884929,
+          "sha256": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"
+        },
+        {
+          "type": "file",
+          "target": "cache/whisper/large-v3-turbo/config.json",
+          "source": "HuggingFace · deepdml/faster-whisper-large-v3-turbo-ct2",
+          "urls": [
+            "https://hf-mirror.com/deepdml/faster-whisper-large-v3-turbo-ct2/resolve/main/config.json",
+            "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2/resolve/main/config.json"
+          ],
+          "size": 2263,
+          "sha256": "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e"
+        },
+        {
+          "type": "file",
+          "target": "cache/whisper/large-v3-turbo/preprocessor_config.json",
+          "source": "HuggingFace · deepdml/faster-whisper-large-v3-turbo-ct2",
+          "urls": [
+            "https://hf-mirror.com/deepdml/faster-whisper-large-v3-turbo-ct2/resolve/main/preprocessor_config.json",
+            "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2/resolve/main/preprocessor_config.json"
+          ],
+          "size": 340,
+          "sha256": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"
+        },
+        {
+          "type": "file",
+          "target": "cache/whisper/large-v3-turbo/tokenizer.json",
+          "source": "HuggingFace · deepdml/faster-whisper-large-v3-turbo-ct2",
+          "urls": [
+            "https://hf-mirror.com/deepdml/faster-whisper-large-v3-turbo-ct2/resolve/main/tokenizer.json",
+            "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2/resolve/main/tokenizer.json"
+          ],
+          "size": 2710337,
+          "sha256": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"
+        },
+        {
+          "type": "file",
+          "target": "cache/whisper/large-v3-turbo/vocabulary.json",
+          "source": "HuggingFace · deepdml/faster-whisper-large-v3-turbo-ct2",
+          "urls": [
+            "https://hf-mirror.com/deepdml/faster-whisper-large-v3-turbo-ct2/resolve/main/vocabulary.json",
+            "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2/resolve/main/vocabulary.json"
+          ],
+          "size": 1068114,
+          "sha256": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1"
         }
       ]
     },
     {
       "id": "tts",
-      "title": "语音合成与说话人模型 · Kokoro / CAM++",
-      "note": "Kokoro-82M 音色与 CAM++ 说话人分离模型",
+      "size": 129506170,
       "files": [
         "cache/tts/kokoro-v1.0.onnx",
         "cache/tts/voices-v1.0.npz",
         "cache/speaker/campplus_zh_en.onnx"
       ],
-      "size": 129506170,
       "entries": [
         {
           "type": "zip",
@@ -83,83 +133,73 @@
           "size": 129507882,
           "sha256": "93ee02a505b74d60b72976b24990bb5d18049cdfc1ee327c0eb92f4eda70f7ce"
         }
+      ],
+      "title": "语音合成与说话人模型 · Kokoro-82M / CAM++",
+      "note": "Kokoro-82M 音色与 CAM++ 说话人分离模型（GitHub Release 分卷）"
+    },
+    {
+      "id": "llm-hy7b",
+      "title": "翻译主模型 · Hy-MT3 7B (Q4_K_M)",
+      "note": "HuggingFace: tencent/Hy-MT3-7B-GGUF（Apache-2.0，约 4.79 GB）",
+      "size": 5145531232,
+      "files": [
+        "models/llm/hy-mt3-7b-Q4_K_M.gguf"
+      ],
+      "entries": [
+        {
+          "type": "file",
+          "target": "models/llm/hy-mt3-7b-Q4_K_M.gguf",
+          "source": "HuggingFace · tencent/Hy-MT3-7B-GGUF",
+          "urls": [
+            "https://hf-mirror.com/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q4_K_M.gguf",
+            "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q4_K_M.gguf"
+          ],
+          "size": 5145531232,
+          "sha256": "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9"
+        }
       ]
     },
     {
-      "id": "llm",
-      "title": "翻译与纪要模型 · Hy-MT3 + Qwen2.5",
-      "note": "翻译主模型 7B + 同传增量 1.8B + 会议纪要 Qwen2.5 7B（约 11 GB）",
+      "id": "llm-streamrevise",
+      "title": "同传增量模型 · Hy-MT3 1.8B StreamRevise",
+      "note": "HuggingFace: febilly/Hy-MT3-1.8B-StreamRevise-GGUF（约 1.06 GB）",
+      "size": 1133080672,
       "files": [
-        "models/llm/hy-mt3-7b-Q4_K_M.gguf",
-        "models/llm/hy-mt3-1.8b-streamrevise-Q4_K_M.gguf",
-        "models/llm/qwen2.5-7b-Q4_K_M.gguf"
+        "models/llm/hy-mt3-1.8b-streamrevise-Q4_K_M.gguf"
       ],
-      "size": 10961686144,
       "entries": [
         {
-          "type": "zip",
-          "name": "llm-01.zip",
-          "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.1.0/llm-01.zip",
-          "size": 1133080864,
-          "sha256": "94aca3014b72feb262b2e893fd9f90b8bfff8f222bf63caba85135222ebcdf88"
-        },
+          "type": "file",
+          "target": "models/llm/hy-mt3-1.8b-streamrevise-Q4_K_M.gguf",
+          "source": "HuggingFace · febilly/Hy-MT3-1.8B-StreamRevise-GGUF",
+          "urls": [
+            "https://hf-mirror.com/febilly/Hy-MT3-1.8B-StreamRevise-GGUF/resolve/main/Hy-MT3-1.8B-StreamRevise-Q4_K_M.gguf",
+            "https://huggingface.co/febilly/Hy-MT3-1.8B-StreamRevise-GGUF/resolve/main/Hy-MT3-1.8B-StreamRevise-Q4_K_M.gguf"
+          ],
+          "size": 1133080672,
+          "sha256": "857a2c94c3026d19f4e207863182ccddc8cc5a8adabaee8ecca351b1a8947597"
+        }
+      ]
+    },
+    {
+      "id": "llm-qwen",
+      "title": "会议纪要模型 · Qwen2.5 7B Instruct (Q4_K_M)",
+      "note": "HuggingFace: bartowski/Qwen2.5-7B-Instruct-GGUF（约 4.36 GB）",
+      "size": 4683074240,
+      "files": [
+        "models/llm/qwen2.5-7b-Q4_K_M.gguf"
+      ],
+      "entries": [
         {
-          "type": "split",
-          "target": "models/llm/hy-mt3-7b-Q4_K_M.gguf",
-          "size": 5145531232,
-          "sha256": "564084a091326e110fdea5ad7ef079afeea8fb8cb3a6df90c6cfb6ed5d034fca",
-          "files": [
-            {
-              "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.1.0/llm-hy-mt3-7b-Q4_K_M-p01.bin",
-              "size": 1650000000,
-              "sha256": "33b64c77566aef59e3f19c15fff8559f1b6a5d83eeb2fb44457252e15d86991c",
-              "name": "llm-hy-mt3-7b-Q4_K_M-p01.bin"
-            },
-            {
-              "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.1.0/llm-hy-mt3-7b-Q4_K_M-p02.bin",
-              "size": 1650000000,
-              "sha256": "eddc2757e8afb954501fd96c0225b1b69ff371d8145db1c515435c31010fa83e",
-              "name": "llm-hy-mt3-7b-Q4_K_M-p02.bin"
-            },
-            {
-              "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.1.0/llm-hy-mt3-7b-Q4_K_M-p03.bin",
-              "size": 1650000000,
-              "sha256": "e8823b1a1f5cd1fd1a5f2c5062c8869708cbe966426aab5a0026c707b4f3ad71",
-              "name": "llm-hy-mt3-7b-Q4_K_M-p03.bin"
-            },
-            {
-              "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.1.0/llm-hy-mt3-7b-Q4_K_M-p04.bin",
-              "size": 195531232,
-              "sha256": "6186ca21ca191ba37f1c97f5654d55310ab34af4c422b6f30b770c20f183ab64",
-              "name": "llm-hy-mt3-7b-Q4_K_M-p04.bin"
-            }
-          ]
-        },
-        {
-          "type": "split",
+          "type": "file",
           "target": "models/llm/qwen2.5-7b-Q4_K_M.gguf",
+          "source": "HuggingFace · bartowski/Qwen2.5-7B-Instruct-GGUF",
+          "urls": [
+            "https://hf-mirror.com/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+            "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+          ],
           "size": 4683074240,
-          "sha256": "7ba5258043dd615c1967c62be1208b42719675255dcc47bcab877220fcedff95",
-          "files": [
-            {
-              "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.1.0/llm-qwen2.5-7b-Q4_K_M-p01.bin",
-              "size": 1650000000,
-              "sha256": "41c3354a29b4d149e861fb7aaa90017702df0676a2f6c6ef31674ef7c7309a61",
-              "name": "llm-qwen2.5-7b-Q4_K_M-p01.bin"
-            },
-            {
-              "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.1.0/llm-qwen2.5-7b-Q4_K_M-p02.bin",
-              "size": 1650000000,
-              "sha256": "21daef857b96072bd429148ac6e212102314780aa256471035c2a1ad7855daaa",
-              "name": "llm-qwen2.5-7b-Q4_K_M-p02.bin"
-            },
-            {
-              "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.1.0/llm-qwen2.5-7b-Q4_K_M-p03.bin",
-              "size": 1383074240,
-              "sha256": "b42307e38accf901aa18448a555f6fd3122d518498d331e5033a808780ae2eab",
-              "name": "llm-qwen2.5-7b-Q4_K_M-p03.bin"
-            }
-          ]
+          "sha256": "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423"
         }
       ]
     }

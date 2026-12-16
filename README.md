@@ -15,7 +15,8 @@
 - **录制与导出**：录制字幕为 TXT + SRT；按住 / 点击停止录制后自动生成会议纪要。
 - **会议纪要**：本地 llama.cpp + `Qwen2.5-7B` 生成四小节 Markdown 纪要（会议主题 / 核心要点 / 待办事项 / 结论与决定），可下载 `.md`；也可切换 Ollama / 云 API。
 - **现代桌面体验**：Tauri 原生窗口、设置抽屉、系统托盘（显示主窗口、暂停/继续翻译、打开录制目录、退出）、关闭最小化到托盘、单实例、窗口位置记忆、退出时清理引擎进程。
-- **轻量安装 + 首次运行向导**：安装包仅约 2 MB；首次启动自动引导下载并校验缺失的引擎 / 运行库 / 模型（分卷下载、SHA256 校验、断点续传），也支持直接选择已有的完整组件目录。
+- **轻量安装 + 首次运行向导**：安装包仅约 2 MB；首次启动自动列出缺失组件并一键下载安装（SHA256 校验、断点续传、显示进度/阶段），也支持选择已有组件目录。公开模型（Whisper / Hy-MT3 / Qwen2.5）直接从 HuggingFace 上游获取（优先 hf-mirror 国内镜像），GitHub Release 仅保留自研引擎/运行库/TTS 分卷。
+- **组件完整性检测**：`设置 → 组件完整性` 可随时查看 7 个组件的安装状态、重新检测、继续安装缺失项；下载中的进度在关闭弹窗/重开界面后仍可恢复显示。
 - **纯本地 & 安全**：不监听网络端口，前端与引擎通过 stdio JSONL 通信；配置中的云 API Key 不向前端明文回显；文件访问限制在应用目录内。
 
 ## 下载与安装
@@ -25,7 +26,7 @@
 | 文件 | 说明 |
 |---|---|
 | `RT.Voice.Translator_0.1.0_x64-setup.exe` | 轻量安装器（约 2 MB），仅包含程序壳 |
-| `engine-*.zip`、`runtime-*.zip`、`asr-*.zip`、`tts-*.zip`、`llm-*.zip`、`llm-*-p*.bin` | 首次运行向导自动下载的组件分卷（无需手动下载） |
+| `engine-01.zip`、`engine-02.zip`、`runtime-01.zip`、`tts-01.zip` | 自托管组件分卷（引擎+运行库+TTS，共约 3.2 GB，向导自动下载）；其余模型由向导直连 HuggingFace 上游获取 |
 
 **安装步骤**
 
@@ -37,6 +38,19 @@
 3. 点击 **一键下载并安装**：程序会从本仓库 Release 资产分卷下载引擎、llama.cpp 运行库与模型，自动校验 SHA256、断点续传并解压到应用目录；全部完成后引擎自动启动。
 4. 如果你已经拥有完整组件目录（绿色版），可点击 **选择已有组件目录…** 直接指向它，无需重新下载。
 5. 之后每次启动都会记住组件位置，直接进入主界面。
+6. 下载过程中关闭向导不会中断下载；可随时在 **设置 → 组件完整性** 重新打开查看实时进度与各组件安装状态。组件安装完成后需点击关闭/开始使用。
+
+**组件来源（全部做 SHA256 校验）**
+
+| 组件 | 下载来源 | 约大小 |
+|---|---|---|
+| engine · 识别/翻译引擎 + CUDA 运行库 | 本仓库 Release 分卷 | 2.27 GB |
+| runtime · llama.cpp 运行库 | 本仓库 Release 分卷 | 0.79 GB |
+| tts · Kokoro 音色 + CAM++ | 本仓库 Release 分卷 | 0.12 GB |
+| asr · Whisper large-v3-turbo | HuggingFace `deepdml/faster-whisper-large-v3-turbo-ct2` | 1.51 GB |
+| llm-hy7b · Hy-MT3 7B | HuggingFace `tencent/Hy-MT3-7B-GGUF` (Apache-2.0) | 4.79 GB |
+| llm-streamrevise · Hy-MT3 1.8B StreamRevise | HuggingFace `febilly/Hy-MT3-1.8B-StreamRevise-GGUF` | 1.06 GB |
+| llm-qwen · Qwen2.5 7B Instruct | HuggingFace `bartowski/Qwen2.5-7B-Instruct-GGUF` | 4.36 GB |
 
 **系统要求**
 
@@ -52,7 +66,7 @@
 4. 点击 **录制** 保存字幕；停止录制后自动生成 **会议纪要**（也可随时手动点击「会议纪要」）。
 5. 关闭窗口默认最小化到系统托盘继续运行；托盘右键可「暂停 / 继续翻译」「打开录制目录」「退出」。
 
-更多设置项（ASR 模型、最长断句、同传模式、TTS 语速/积压策略、纪要引擎、术语表、导出字幕等）见设置抽屉。
+更多设置项（ASR 模型、最长断句、同传模式、TTS 语速/积压策略、纪要引擎、术语表、导出字幕、**组件完整性** 等）见设置抽屉。
 
 ## 架构
 
@@ -73,7 +87,7 @@
 ```
 
 - **无本地 HTTP 端口**：壳通过子进程 stdin/stdout 与引擎通信，壳退出/崩溃时引擎读取 stdin EOF 自动退出并清理 llama-server 子进程。
-- **组件分离**：壳与引擎/运行库/模型分开分发；组件清单在 [`components/manifest.json`](components/manifest.json)，首次运行向导据此下载、校验与安装。
+- **组件分离**：壳与引擎/运行库/模型分开分发；组件清单在 [`components/manifest.json`](components/manifest.json)，支持 zip 解压、单文件直下（HuggingFace 多 URL 回退：hf-mirror → 官方）、断点续传、SHA256 校验；进度由壳持久化，可在「组件完整性」随时查看。
 - **显存策略**：8 GB 显存下翻译 7B + ASR 常驻；生成会议纪要前会临时卸载翻译 llama-server，纪要完成立即释放，下一次翻译按需重新加载。
 
 ## 从源码构建
@@ -103,8 +117,8 @@ cd src-tauri
 **构建组件分卷与清单**（需要先把大模型放到 `models/llm/`、`cache/whisper/`、`cache/tts/`、`cache/speaker/`，并把 `runtime/llama` 放到绿色包目录）：
 
 ```powershell
-.venv\Scripts\python.exe scripts\build_components_release.py --repo <owner>/<repo> --tag v0.1.0 --clean
-# 输出 dist/release_assets/*（每个 < 2 GB）并更新 components/manifest.json
+.venv\Scripts\python.exe scripts\build_components_release.py --repo <owner>/<repo> --tag v0.1.0
+# 生成 components/manifest.json（模型指向 HuggingFace 上游，仅 engine/runtime/tts 重新打包为 Release 分卷）
 # 重新执行第 4 步，将新 manifest 嵌入安装器，然后上传资产到 GitHub Release
 .venv\Scripts\python.exe scripts\upload_release_assets.py --repo <owner>/<repo> --tag v0.1.0 --workers 5
 ```
@@ -123,5 +137,5 @@ webui/ + web_server.py  旧版浏览器界面（开发/调试用，保留）
 
 ## 说明
 
-- 仓库不包含模型文件与 CUDA 运行库，它们通过 Releases 的组件分卷分发。第三方模型（Whisper、Kokoro、CAM++、Qwen2.5、Hy-MT3 等）版权归各自发布方所有，使用与再分发请遵循对应上游许可；CUDA 运行库遵循 NVIDIA 许可。
+- 仓库不包含模型文件与 CUDA 运行库：自研引擎/运行库/TTS 分卷放在 Releases，公开模型（Whisper、Hy-MT3、StreamRevise、Qwen2.5）由安装器直接从 HuggingFace 上游下载，不经过本仓库。第三方模型与 CUDA 运行库版权归各自发布方所有，使用请遵循对应上游许可。
 - 语音数据仅在本机处理，不会上传到任何服务器；若在设置中配置云翻译/纪要 API，对应文本会发送给你配置的服务商。

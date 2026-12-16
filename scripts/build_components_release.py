@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""打包 GitHub Release 组件资产 + 生成 components/manifest.json
+"""生成 components/manifest.json + 组装仍需自托管的组件分卷
 
-把绿色包所需的引擎 / 运行库 / 模型拆成 < 1.8GB 的资产文件（绕开 GitHub Release
-单文件 2GiB 上限），供轻量安装器的首次运行向导在线下载安装：
-
-  * 普通文件打进若干 ZIP 分卷（ZIP_STORED，解压即落到应用根目录，保持相对路径）；
-  * 单个超过 1.8GB 的大文件（7B GGUF）切成 raw 分块，清单里用 type=split 描述，
-    安装器下载后按序拼接并做整体 SHA256 校验。
+发布策略（让 GitHub Release 资产保持精简）：
+  * 仅 **自研 / 无处可取** 的组件放本仓库 Release 分卷（每个 < 1.8 GB）：
+      - engine  : PyInstaller 冻结的引擎 + CUDA 运行库（需自行构建）
+      - runtime : llama.cpp b13358 CUDA 运行库（预打包，方便一键安装）
+      - tts     : Kokoro-82M ONNX 音色 + CAM++ 说话人模型（打包版 ONNX，非上游原始权重）
+  * **上游公开模型** 直接指向 HuggingFace，由安装器下载（hf-mirror 镜像优先，官方回退）：
+      - asr           : deepdml/faster-whisper-large-v3-turbo-ct2
+      - llm-hy7b      : tencent/Hy-MT3-7B-GGUF
+      - llm-streamrevise : febilly/Hy-MT3-1.8B-StreamRevise-GGUF
+      - llm-qwen      : bartowski/Qwen2.5-7B-Instruct-GGUF
 
 用法：
-    python scripts/build_components_release.py \
-        --repo cainiao1907/rt-voice-translator --tag v0.1.0
+    python scripts/build_components_release.py --repo cainiao1907/rt-voice-translator --tag v0.1.0
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import shutil
 import time
 import zipfile
 from pathlib import Path
@@ -28,10 +30,12 @@ ROOT = Path(__file__).resolve().parent.parent
 GREEN = ROOT / "dist" / "green" / "RT-Voice-Translator"
 ENGINE_OUT = ROOT / "dist" / "engine" / "rt_engine"
 OUT = ROOT / "dist" / "release_assets"
-
-MAX_PART = 1_800_000_000  # 每个 zip / 分块上限，低于 GitHub 的 2 GiB 单资产限制
-CHUNK = 1_650_000_000
+MANIFEST_PATH = ROOT / "components" / "manifest.json"
+MAX_PART = 1_800_000_000
 BUF = 4 * 1024 * 1024
+
+HFM = "https://hf-mirror.com"
+HF = "https://huggingface.co"
 
 
 def sha256_file(path: Path) -> str:
@@ -53,139 +57,25 @@ def walk_files(base: Path, arc_prefix: str, skip_hidden: bool = False) -> List[T
         rel = p.relative_to(base)
         if skip_hidden and any(part.startswith(".") for part in rel.parts):
             continue
-        arc = f"{arc_prefix}/{rel.as_posix()}"
-        out.append((arc, p, p.stat().st_size))
+        out.append((f"{arc_prefix}/{rel.as_posix()}", p, p.stat().st_size))
     return out
 
 
-def build_components() -> List[Dict[str, Any]]:
-    """返回 [(component 元信息, [(arc, src, size)])]。"""
-    comps: List[Tuple[Dict[str, Any], List[Tuple[str, Path, int]]]] = []
-
-    engine_files = walk_files(ENGINE_OUT, "engine")
-    comps.append(
-        (
+def build_zip_volumes(cid: str, files: List[Tuple[str, Path, int]], out_dir: Path, url_base: str) -> List[Dict[str, Any]]:
+    # 复用已生成的分卷（与已上传到 Release 的资产保持字节一致）
+    existing = sorted(out_dir.glob(f"{cid}-[0-9][0-9].zip"))
+    if existing:
+        print(f"[{cid}] 复用已有分卷 {[p.name for p in existing]}", flush=True)
+        return [
             {
-                "id": "engine",
-                "title": "识别 / 翻译引擎与 CUDA 运行库",
-                "note": "Python 引擎（ASR / 翻译 / TTS 调度）+ CUDA 运行库",
-                "files": ["engine/rt_engine.exe"],
-            },
-            engine_files,
-        )
-    )
-
-    rt_base = GREEN / "runtime" / "llama"
-    comps.append(
-        (
-            {
-                "id": "runtime",
-                "title": "llama.cpp 运行库",
-                "note": "llama-server 推理服务（含 CUDA 13.5 / cuBLAS）",
-                "files": ["runtime/llama/llama-server.exe"],
-            },
-            walk_files(rt_base, "runtime/llama"),
-        )
-    )
-
-    asr_base = ROOT / "cache" / "whisper" / "large-v3-turbo"
-    asr_files = walk_files(asr_base, "cache/whisper/large-v3-turbo", skip_hidden=True)
-    comps.append(
-        (
-            {
-                "id": "asr",
-                "title": "语音识别模型 · Whisper large-v3-turbo",
-                "note": "faster-whisper large-v3-turbo（约 1.6 GB）",
-                "files": ["cache/whisper/large-v3-turbo/model.bin"],
-            },
-            asr_files,
-        )
-    )
-
-    tts_files = walk_files(ROOT / "cache" / "tts", "cache/tts")
-    spk = ROOT / "cache" / "speaker" / "campplus_zh_en.onnx"
-    tts_files.append(("cache/speaker/campplus_zh_en.onnx", spk, spk.stat().st_size))
-    comps.append(
-        (
-            {
-                "id": "tts",
-                "title": "语音合成与说话人模型 · Kokoro / CAM++",
-                "note": "Kokoro-82M 音色与 CAM++ 说话人分离模型",
-                "files": [
-                    "cache/tts/kokoro-v1.0.onnx",
-                    "cache/tts/voices-v1.0.npz",
-                    "cache/speaker/campplus_zh_en.onnx",
-                ],
-            },
-            tts_files,
-        )
-    )
-
-    llm_files: List[Tuple[str, Path, int]] = []
-    for name in (
-        "hy-mt3-7b-Q4_K_M.gguf",
-        "hy-mt3-1.8b-streamrevise-Q4_K_M.gguf",
-        "qwen2.5-7b-Q4_K_M.gguf",
-    ):
-        p = ROOT / "models" / "llm" / name
-        if not p.is_file():
-            raise FileNotFoundError(f"缺少模型：{p}")
-        llm_files.append((f"models/llm/{name}", p, p.stat().st_size))
-    comps.append(
-        (
-            {
-                "id": "llm",
-                "title": "翻译与纪要模型 · Hy-MT3 + Qwen2.5",
-                "note": "翻译主模型 7B + 同传增量 1.8B + 会议纪要 Qwen2.5 7B（约 11 GB）",
-                "files": [arc for arc, _p, _s in llm_files],
-            },
-            llm_files,
-        )
-    )
-    return comps
-
-
-def split_large_file(arc: str, src: Path, total: int, cid: str, out_dir: Path, url_base: str) -> Dict[str, Any]:
-    """把大文件切成 raw 分块，边切边算块哈希与整文件哈希。"""
-    stem = src.stem
-    whole = hashlib.sha256()
-    parts: List[Dict[str, Any]] = []
-    idx = 0
-    with open(src, "rb") as f:
-        while True:
-            chunk = f.read(CHUNK)
-            if not chunk:
-                break
-            idx += 1
-            name = f"{cid}-{stem}-p{idx:02d}.bin"
-            out_p = out_dir / name
-            with open(out_p, "wb") as w:
-                w.write(chunk)
-            whole.update(chunk)
-            parts.append(
-                {
-                    "url": url_base + name,
-                    "size": len(chunk),
-                    "sha256": hashlib.sha256(chunk).hexdigest(),
-                    "name": name,
-                }
-            )
-            print(f"    split {arc} -> {name} ({len(chunk)/1048576:.0f} MB)", flush=True)
-    return {
-        "type": "split",
-        "target": arc,
-        "size": total,
-        "sha256": whole.hexdigest(),
-        "files": parts,
-    }
-
-
-def build_zip_volumes(
-    cid: str,
-    files: List[Tuple[str, Path, int]],
-    out_dir: Path,
-    url_base: str,
-) -> List[Dict[str, Any]]:
+                "type": "zip",
+                "name": p.name,
+                "url": url_base + p.name,
+                "size": p.stat().st_size,
+                "sha256": sha256_file(p),
+            }
+            for p in existing
+        ]
     entries: List[Dict[str, Any]] = []
     volumes: List[List[Tuple[str, Path, int]]] = []
     cur: List[Tuple[str, Path, int]] = []
@@ -219,53 +109,180 @@ def build_zip_volumes(
     return entries
 
 
+def pack_component(cid: str, items: List[Tuple[str, Path, int]], required: List[str], out_dir: Path, url_base: str) -> Dict[str, Any]:
+    return {
+        "id": cid,
+        "size": sum(s for _a, _p, s in items),
+        "files": required,
+        "entries": build_zip_volumes(cid, items, out_dir, url_base),
+    }
+
+
+def hf_file_entry(repo: str, repo_path: str, target: str, size: int, sha256: str) -> Dict[str, Any]:
+    return {
+        "type": "file",
+        "target": target,
+        "source": f"HuggingFace · {repo}",
+        "urls": [
+            f"{HFM}/{repo}/resolve/main/{repo_path}",
+            f"{HF}/{repo}/resolve/main/{repo_path}",
+        ],
+        "size": size,
+        "sha256": sha256,
+    }
+
+
+def hf_component(cid: str, title: str, note: str, repo: str, files: List[Tuple[str, str, int, str]]) -> Dict[str, Any]:
+    entries = [hf_file_entry(repo, repo_file, target, size, sha) for repo_file, target, size, sha in files]
+    return {
+        "id": cid,
+        "title": title,
+        "note": note,
+        "size": sum(size for _rf, _t, size, _s in files),
+        "files": [t for _rf, t, _sz, _s in files],
+        "entries": entries,
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default="cainiao1907/rt-voice-translator")
     ap.add_argument("--tag", default="v0.1.0")
-    ap.add_argument("--clean", action="store_true", help="清空 dist/release_assets 后重建")
     args = ap.parse_args()
-
-    if args.clean and OUT.exists():
-        shutil.rmtree(OUT)
-    OUT.mkdir(parents=True, exist_ok=True)
-    comps = build_components()
     url_base = f"https://github.com/{args.repo}/releases/download/{args.tag}/"
+    OUT.mkdir(parents=True, exist_ok=True)
 
-    manifest: Dict[str, Any] = {
+    components: List[Dict[str, Any]] = []
+
+    # ---------- 自托管：引擎 ----------
+    engine_items = walk_files(ENGINE_OUT, "engine")
+    engine = pack_component("engine", engine_items, ["engine/rt_engine.exe"], OUT, url_base)
+    engine.update(
+        {
+            "title": "识别 / 翻译引擎与 CUDA 运行库",
+            "note": "Python 引擎（ASR / 翻译 / TTS 调度）+ CUDA 运行库（GitHub Release 分卷）",
+        }
+    )
+    components.append(engine)
+
+    # ---------- 自托管：llama.cpp 运行库 ----------
+    runtime_items = walk_files(GREEN / "runtime" / "llama", "runtime/llama")
+    runtime = pack_component("runtime", runtime_items, ["runtime/llama/llama-server.exe"], OUT, url_base)
+    runtime.update(
+        {
+            "title": "llama.cpp 运行库（CUDA 13.5）",
+            "note": "llama-server 推理服务（GitHub Release 分卷）",
+        }
+    )
+    components.append(runtime)
+
+    # ---------- HuggingFace：Whisper 识别模型 ----------
+    asr_repo = "deepdml/faster-whisper-large-v3-turbo-ct2"
+    asr_files = [
+        ("model.bin", "cache/whisper/large-v3-turbo/model.bin", 1617884929, "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"),
+        ("config.json", "cache/whisper/large-v3-turbo/config.json", 2263, "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e"),
+        ("preprocessor_config.json", "cache/whisper/large-v3-turbo/preprocessor_config.json", 340, "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711"),
+        ("tokenizer.json", "cache/whisper/large-v3-turbo/tokenizer.json", 2710337, "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd"),
+        ("vocabulary.json", "cache/whisper/large-v3-turbo/vocabulary.json", 1068114, "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1"),
+    ]
+    components.append(
+        hf_component(
+            "asr",
+            "语音识别模型 · Whisper large-v3-turbo",
+            "HuggingFace: deepdml/faster-whisper-large-v3-turbo-ct2（自动优先 hf-mirror 镜像）",
+            asr_repo,
+            asr_files,
+        )
+    )
+
+    # ---------- 自托管：Kokoro 音色 + CAM++ 说话人模型（打包 ONNX） ----------
+    tts_items = walk_files(ROOT / "cache" / "tts", "cache/tts")
+    spk = ROOT / "cache" / "speaker" / "campplus_zh_en.onnx"
+    tts_items.append(("cache/speaker/campplus_zh_en.onnx", spk, spk.stat().st_size))
+    tts = pack_component(
+        "tts",
+        tts_items,
+        [
+            "cache/tts/kokoro-v1.0.onnx",
+            "cache/tts/voices-v1.0.npz",
+            "cache/speaker/campplus_zh_en.onnx",
+        ],
+        OUT,
+        url_base,
+    )
+    tts.update(
+        {
+            "title": "语音合成与说话人模型 · Kokoro-82M / CAM++",
+            "note": "Kokoro-82M 音色与 CAM++ 说话人分离模型（GitHub Release 分卷）",
+        }
+    )
+    components.append(tts)
+
+    # ---------- HuggingFace：Hy-MT3 7B / StreamRevise 1.8B / Qwen2.5 7B ----------
+    components.append(
+        hf_component(
+            "llm-hy7b",
+            "翻译主模型 · Hy-MT3 7B (Q4_K_M)",
+            "HuggingFace: tencent/Hy-MT3-7B-GGUF（Apache-2.0，约 4.79 GB）",
+            "tencent/Hy-MT3-7B-GGUF",
+            [(
+                "Hy-MT3-7B-Q4_K_M.gguf",
+                "models/llm/hy-mt3-7b-Q4_K_M.gguf",
+                5145531232,
+                "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
+            )],
+        )
+    )
+    components.append(
+        hf_component(
+            "llm-streamrevise",
+            "同传增量模型 · Hy-MT3 1.8B StreamRevise",
+            "HuggingFace: febilly/Hy-MT3-1.8B-StreamRevise-GGUF（约 1.06 GB）",
+            "febilly/Hy-MT3-1.8B-StreamRevise-GGUF",
+            [(
+                "Hy-MT3-1.8B-StreamRevise-Q4_K_M.gguf",
+                "models/llm/hy-mt3-1.8b-streamrevise-Q4_K_M.gguf",
+                1133080672,
+                "857a2c94c3026d19f4e207863182ccddc8cc5a8adabaee8ecca351b1a8947597",
+            )],
+        )
+    )
+    components.append(
+        hf_component(
+            "llm-qwen",
+            "会议纪要模型 · Qwen2.5 7B Instruct (Q4_K_M)",
+            "HuggingFace: bartowski/Qwen2.5-7B-Instruct-GGUF（约 4.36 GB）",
+            "bartowski/Qwen2.5-7B-Instruct-GGUF",
+            [(
+                "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+                "models/llm/qwen2.5-7b-Q4_K_M.gguf",
+                4683074240,
+                "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
+            )],
+        )
+    )
+
+    manifest = {
         "version": args.tag.lstrip("v"),
         "repo": args.repo,
         "tag": args.tag,
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "components": [],
+        "components": components,
     }
-    total_size = 0
-    for meta, files in comps:
-        cid = meta["id"]
-        size = sum(s for _a, _p, s in files)
-        total_size += size
-        print(f"[{cid}] {len(files)} files, {size/1073741824:.2f} GB", flush=True)
-        small = [x for x in files if x[2] <= MAX_PART]
-        large = [x for x in files if x[2] > MAX_PART]
-        entries: List[Dict[str, Any]] = []
-        if small:
-            entries.extend(build_zip_volumes(cid, small, OUT, url_base))
-        for arc, src, sz in large:
-            entries.append(split_large_file(arc, src, sz, cid, OUT, url_base))
-        comp = dict(meta)
-        comp["size"] = size
-        comp["entries"] = entries
-        manifest["components"].append(comp)
+    MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+    MANIFEST_PATH.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    manifest_path = ROOT / "components" / "manifest.json"
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    assets = sorted(p for p in OUT.iterdir() if p.is_file())
-    (OUT / "ASSETS.txt").write_text("\n".join(p.name for p in assets) + "\n", encoding="utf-8")
-    print(f"\nmanifest -> {manifest_path}")
-    print(f"assets: {len(assets)} files, total source {total_size/1073741824:.2f} GB")
-    for p in assets:
-        print(f"  {p.name:52s} {p.stat().st_size/1048576:8.1f} MB")
+    hosted = sorted({e["name"] for c in components for e in c["entries"] if e["type"] == "zip"})
+    (OUT / "ASSETS.txt").write_text("\n".join(hosted) + "\n", encoding="utf-8")
+
+    print("\nmanifest ->", MANIFEST_PATH)
+    total = 0
+    for c in components:
+        total += c["size"]
+        kinds = ",".join(sorted({e["type"] for e in c["entries"]}))
+        print(f"  {c['id']:16s} {c['size']/1073741824:6.2f} GB  [{kinds}]  {c['title']}")
+    print(f"total download: {total/1073741824:.2f} GB")
+    print("GitHub Release 仍需资产（仅这些）:", ", ".join(hosted))
     return 0
 
 

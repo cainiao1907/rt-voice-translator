@@ -37,11 +37,12 @@ import { invoke } from "@tauri-apps/api/core";
   var partialEl = null, recording = false;
   var lastSummaryMd = "", lastSummaryPath = "";
   var missingModal = $("missing-modal"), missingDetail = $("missing-detail");
-  var missingLogged = false;
+  var missingLogged = false, guideDismissed = false;
   var btnInstallComponents = $("btn-install-components");
+  var guideTitle = $("guide-title"), btnGuideClose = $("btn-guide-close"), btnGuideRefresh = $("btn-guide-refresh");
   var componentsList = $("components-list"), guideProgress = $("guide-progress");
   var progressFill = $("progress-fill"), progressText = $("progress-text");
-  var componentsState = null, installingComponents = false;
+  var componentsState = null, installingComponents = false, guideAllInstalled = false, lastProgress = null;
   var cfgAudio = null;
 
   function applyAudioSelection() {
@@ -227,7 +228,7 @@ import { invoke } from "@tauri-apps/api/core";
       .catch(function (e) { addLog("保存纪要失败：" + (e && e.message ? e.message : e), "error"); });
   }
 
-  // ---- 首次安装 / 缺少组件引导 ----
+  // ---- 首次安装 / 组件完整性与安装引导 ----
   function fmtBytes(n) {
     n = Number(n) || 0;
     if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB";
@@ -236,9 +237,28 @@ import { invoke } from "@tauri-apps/api/core";
     return n + " B";
   }
 
+  function applyProgress(p) {
+    if (!p) return;
+    lastProgress = p;
+    guideProgress.classList.remove("hidden");
+    var done = Number(p.done) || 0, total = Number(p.total) || 0;
+    var pct = total > 0 ? Math.min(100, done * 100 / total) : 0;
+    progressFill.style.width = pct.toFixed(1) + "%";
+    var phaseMap = { start: "准备下载", download: "下载中", verify: "校验中", extract: "解压中", done: "安装完成", error: "安装失败" };
+    var ph = phaseMap[p.phase] || p.phase || "";
+    var text = ph + (p.title ? " · " + p.title : "") + (p.file ? " · " + p.file : "");
+    if (!p.title && p.component) text += " · " + p.component;
+    if (total > 0) {
+      text += "（" + fmtBytes(done) + " / " + fmtBytes(total) + "，" + pct.toFixed(1) + "%）";
+    }
+    if (p.error) text += "：" + p.error;
+    progressText.textContent = text;
+  }
+
   function renderComponents(status) {
     if (!status || !Array.isArray(status.components)) return;
     componentsState = status;
+    if (status.installing) installingComponents = true;
     componentsList.innerHTML = "";
     var totalMissing = 0;
     status.components.forEach(function (c) {
@@ -264,61 +284,82 @@ import { invoke } from "@tauri-apps/api/core";
       componentsList.appendChild(row);
       if (!c.installed) totalMissing += (c.size || 0);
     });
+    guideAllInstalled = totalMissing <= 0 && status.components.length > 0;
+    if (guideAllInstalled) missingLogged = false;
     btnInstallComponents.disabled = installingComponents || totalMissing <= 0;
-    if (!installingComponents) {
-      btnInstallComponents.textContent = totalMissing > 0
-        ? ("一键下载并安装（约 " + fmtBytes(totalMissing) + "）")
-        : "组件已齐全";
-    }
+    if (installingComponents) btnInstallComponents.textContent = "正在安装 …";
+    else if (totalMissing > 0) btnInstallComponents.textContent = "一键下载并安装（约 " + fmtBytes(totalMissing) + "）";
+    else btnInstallComponents.textContent = "全部组件已安装";
+    btnGuideClose.textContent = guideAllInstalled ? "开始使用" : "稍后";
   }
 
   function refreshComponentsInfo() {
-    invoke("components_status").then(function (r: any) {
-      if (!r) return;
+    return invoke("components_status").then(function (r: any) {
+      if (!r) return null;
       renderComponents(r);
       if (r.root) missingDetail.textContent = "组件目录：" + r.root;
-    }).catch(function () {});
+      if (r.installing) {
+        installingComponents = true;
+        if (r.progress) applyProgress(r.progress);
+      } else if (r.progress && r.progress.phase && r.progress.phase !== "error") {
+        lastProgress = r.progress;
+        if (r.progress.phase === "done" && guideAllInstalled) applyProgress(r.progress);
+      }
+      return r;
+    }).catch(function () { return null; });
+  }
+
+  function openGuide(mode) {
+    guideDismissed = false;
+    guideTitle.textContent = mode === "manage" ? "组件完整性与安装" : "安装必需组件";
+    missingModal.classList.remove("hidden");
+    refreshComponentsInfo().then(function () {
+      if (lastProgress && (installingComponents || guideAllInstalled) && lastProgress.phase !== "error") {
+        applyProgress(lastProgress);
+      } else if (!installingComponents && !guideAllInstalled) {
+        guideProgress.classList.add("hidden");
+      }
+      setTimeout(function () {
+        try { guideProgress.scrollIntoView({ block: "nearest" }); } catch (e) {}
+      }, 80);
+    });
   }
 
   function showMissingComponents(msg) {
     setStatus("缺少组件", "error");
     if (msg) missingDetail.textContent = msg;
-    missingModal.classList.remove("hidden");
+    if (missingModal.classList.contains("hidden")) {
+      missingModal.classList.remove("hidden");
+      guideTitle.textContent = "安装必需组件";
+    }
     refreshComponentsInfo();
     if (!missingLogged) {
       missingLogged = true;
-      addLog("引擎组件未就绪：可一键下载安装，或选择已有的完整组件目录", "warn");
+      addLog("组件未完整：可一键下载安装，或选择已有的完整组件目录", "warn");
     }
   }
 
   function onComponentsProgress(p) {
     if (!p) return;
-    guideProgress.classList.remove("hidden");
-    var done = Number(p.done) || 0, total = Number(p.total) || 0;
-    var pct = total > 0 ? Math.min(100, done * 100 / total) : 0;
-    progressFill.style.width = pct.toFixed(1) + "%";
-    var phaseMap = { start: "准备下载", download: "下载中", verify: "校验中", extract: "解压中", done: "安装完成" };
-    var ph = phaseMap[p.phase] || p.phase || "";
-    var text = ph + (p.title ? " · " + p.title : "") + (p.file ? " · " + p.file : "");
-    if (total > 0) {
-      text += "（" + fmtBytes(done) + " / " + fmtBytes(total) + "，" + pct.toFixed(1) + "%）";
-    }
-    progressText.textContent = text;
+    lastProgress = p;
+    applyProgress(p);
   }
 
   function installComponents() {
     if (installingComponents) return;
     installingComponents = true;
+    lastProgress = null;
     btnInstallComponents.disabled = true;
     btnInstallComponents.textContent = "正在安装 …";
     guideProgress.classList.remove("hidden");
     progressFill.style.width = "0%";
-    progressText.textContent = "正在准备下载清单 …";
+    progressText.textContent = "正在获取组件清单 …";
     addLog("开始下载并安装缺失组件 …", "info");
     invoke("install_components").then(function (r: any) {
       if (r && r.started === false) {
         installingComponents = false;
         btnInstallComponents.disabled = false;
+        refreshComponentsInfo();
       }
     }).catch(function (e) {
       installingComponents = false;
@@ -360,13 +401,20 @@ import { invoke } from "@tauri-apps/api/core";
       var p = e.payload || {};
       installingComponents = false;
       if (p.ok) {
-        addLog("组件安装完成，正在启动引擎 …", "ok");
+        addLog("全部组件下载安装完成", "ok");
         progressFill.style.width = "100%";
-        progressText.textContent = "组件安装完成，正在启动引擎 …";
+        progressText.textContent = "全部组件已安装完成，正在确认引擎状态 …";
+        lastProgress = { phase: "done", title: "全部完成", done: 1, total: 1 };
       } else {
         var msg = p.error || "未知错误";
         addLog("组件安装失败：" + msg, "error");
-        progressText.textContent = "安装失败：" + msg;
+        if (lastProgress) {
+          lastProgress = Object.assign({}, lastProgress, { phase: "error", error: msg });
+          applyProgress(lastProgress);
+        } else {
+          guideProgress.classList.remove("hidden");
+          progressText.textContent = "安装失败：" + msg;
+        }
       }
       refreshComponentsInfo();
     }).catch(function () {});
@@ -374,20 +422,21 @@ import { invoke } from "@tauri-apps/api/core";
       if (!st || !st.status) return;
       if (st.status === "ready") {
         missingLogged = false;
-        installingComponents = false;
-        missingModal.classList.add("hidden");
-        guideProgress.classList.add("hidden");
+        guideDismissed = false;
         addLog("引擎已就绪", "ok");
         // 启动竞态兜底：页面可能比侧车先加载完，就绪后补拉一次配置与设备
         loadDevices();
         loadConfig();
         refreshState();
+        // 注意：不要在 ready 时关闭组件向导——引擎可能在其余组件仍在下载/解压时先就绪，
+        // 向导只有全部组件安装完成（components-done）或用户手动关闭后才隐藏。
+        if (!installingComponents) refreshComponentsInfo();
       }
       else if (st.status === "missing_components") {
-        // supervisor 在缺少组件时会每 1.2s 重试并上报一次；只在首次/弹窗关闭时刷新，
+        // supervisor 在缺少组件时会每 1.2s 重试并上报一次；只在首次/未手动关闭时展示向导，
         // 避免反复重绘组件列表与刷日志
         setStatus("缺少组件", "error");
-        if (missingModal.classList.contains("hidden")) {
+        if (missingModal.classList.contains("hidden") && !guideDismissed) {
           showMissingComponents(st.error || "未找到引擎组件");
         } else if (!installingComponents && st.error && missingDetail.textContent.indexOf("组件目录") !== 0) {
           missingDetail.textContent = st.error;
@@ -677,6 +726,20 @@ import { invoke } from "@tauri-apps/api/core";
   });
   $("btn-choose-components").addEventListener("click", chooseComponentsDir);
   btnInstallComponents.addEventListener("click", installComponents);
+  btnGuideRefresh.addEventListener("click", function () {
+    refreshComponentsInfo().then(function () { addLog("已重新检测组件完整性", "info"); });
+  });
+  btnGuideClose.addEventListener("click", function () {
+    guideDismissed = true;
+    missingModal.classList.add("hidden");
+    if (!guideAllInstalled) {
+      addLog("已暂缓安装组件：可随时在「设置 → 组件完整性」重新打开", "warn");
+    }
+  });
+  $("btn-components").addEventListener("click", function () {
+    closeDrawer();
+    openGuide("manage");
+  });
 
   $("btn-summary-close").addEventListener("click", function () { summaryModal.classList.add("hidden"); });
   $("btn-summary-download").addEventListener("click", downloadSummary);
@@ -692,8 +755,13 @@ import { invoke } from "@tauri-apps/api/core";
   invoke("components_status").then(function (r: any) {
     if (!r) return;
     renderComponents(r);
-    if (!r.ok) {
-      showMissingComponents(r.error || "未找到引擎组件");
+    if (r.installing) {
+      installingComponents = true;
+      if (r.progress) applyProgress(r.progress);
+    }
+    var missingAny = Array.isArray(r.components) && r.components.some(function (c) { return !c.installed; });
+    if (!r.ok || missingAny) {
+      showMissingComponents(r.error || "部分组件尚未安装");
     } else if (r.missing && r.missing.length) {
       addLog("组件提示：缺少 " + r.missing.join("、") + "（不影响启动，但翻译/纪要可能不可用）", "warn");
     }

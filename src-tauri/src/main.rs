@@ -146,6 +146,7 @@ const REMOTE_MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/cainiao1907/rt-voice-translator/main/components/manifest.json";
 const EMBEDDED_MANIFEST: &str = include_str!("../../components/manifest.json");
 static COMPONENT_INSTALLING: AtomicBool = AtomicBool::new(false);
+static COMPONENT_PROGRESS: Mutex<Option<Value>> = Mutex::new(None);
 
 #[derive(Deserialize, Serialize, Clone)]
 struct ComponentManifest {
@@ -174,12 +175,29 @@ struct ComponentDef {
 #[serde(tag = "type", rename_all = "lowercase")]
 enum EntryDef {
     Zip {
+        #[serde(default)]
         url: String,
+        #[serde(default)]
+        urls: Vec<String>,
         size: u64,
         #[serde(default)]
         sha256: String,
         #[serde(default)]
         name: String,
+        /// 解压目标子目录（相对组件根目录）；空 = 根目录
+        #[serde(default)]
+        target: String,
+    },
+    /// 单文件直下（HuggingFace / 开源镜像等），支持多 URL 回退与断点续传
+    File {
+        target: String,
+        #[serde(default)]
+        urls: Vec<String>,
+        size: u64,
+        #[serde(default)]
+        sha256: String,
+        #[serde(default)]
+        source: String,
     },
     Split {
         target: String,
@@ -189,6 +207,18 @@ enum EntryDef {
         #[serde(default)]
         sha256: String,
     },
+}
+
+fn entry_urls(url: &str, urls: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = urls
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if v.is_empty() && !url.trim().is_empty() {
+        v.push(url.trim().to_string());
+    }
+    v
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -316,32 +346,36 @@ struct ProgressCtx {
 
 impl ProgressCtx {
     fn emit(&self, phase: &str, file: &str, done: u64, file_done: u64, file_total: u64) {
-        let _ = self.app.emit(
-            "components-progress",
-            json!({
-                "component": self.component,
-                "title": self.title,
-                "phase": phase,
-                "file": file,
-                "done": done,
-                "total": self.total,
-                "file_done": file_done,
-                "file_total": file_total,
-            }),
-        );
+        let payload = json!({
+            "component": self.component,
+            "title": self.title,
+            "phase": phase,
+            "file": file,
+            "done": done,
+            "total": self.total,
+            "file_done": file_done,
+            "file_total": file_total,
+        });
+        if let Ok(mut g) = COMPONENT_PROGRESS.lock() {
+            *g = Some(payload.clone());
+        }
+        let _ = self.app.emit("components-progress", payload);
     }
 }
 
 fn download_asset(
     client: &reqwest::blocking::Client,
     dest: &Path,
-    url: &str,
+    urls: &[String],
     size: u64,
     sha256: &str,
     ctx: &ProgressCtx,
     base_done: u64,
     label: &str,
 ) -> Result<(), String> {
+    if urls.is_empty() {
+        return Err(format!("没有可用的下载地址：{label}"));
+    }
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("创建下载目录失败：{e}"))?;
     }
@@ -363,7 +397,9 @@ fn download_asset(
         }
     }
     let mut last_err = String::new();
-    for _attempt in 0..3 {
+    let attempts = urls.len() * 3;
+    for attempt in 0..attempts {
+        let url = &urls[attempt % urls.len()];
         let existing = std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
         if existing > size {
             let _ = std::fs::remove_file(dest);
@@ -551,6 +587,7 @@ fn combine_parts(parts: &[PathBuf], out: &Path, expected_sha: &str) -> Result<()
 fn entry_total_size(e: &EntryDef) -> u64 {
     match e {
         EntryDef::Zip { size, .. } => *size,
+        EntryDef::File { size, .. } => *size,
         EntryDef::Split { files, size, .. } => {
             if *size > 0 {
                 *size
@@ -607,12 +644,16 @@ fn run_component_install(app: &AppHandle) -> Result<(), String> {
             match entry {
                 EntryDef::Zip {
                     url,
+                    urls,
                     size,
                     sha256,
                     name,
+                    target,
                 } => {
+                    let url_list = entry_urls(url, urls);
+                    let first_url = url_list.first().cloned().unwrap_or_default();
                     let raw_name = if name.is_empty() {
-                        url.rsplit('/').next().unwrap_or("package.zip")
+                        first_url.rsplit('/').next().unwrap_or("package.zip")
                     } else {
                         name.as_str()
                     };
@@ -627,10 +668,30 @@ fn run_component_install(app: &AppHandle) -> Result<(), String> {
                         })
                         .collect();
                     let dest = dl_dir.join(&fname);
-                    download_asset(&client, &dest, url, *size, sha256, &ctx, base_done, &fname)?;
+                    download_asset(&client, &dest, &url_list, *size, sha256, &ctx, base_done, &fname)?;
                     ctx.emit("extract", &fname, base_done + *size, 0, 0);
-                    extract_zip(&ctx, &dest, &root, base_done + *size)?;
+                    let extract_root = if target.trim().is_empty() {
+                        root.clone()
+                    } else {
+                        let t = root.join(target.trim());
+                        std::fs::create_dir_all(&t).map_err(|e| format!("创建解压目录失败：{e}"))?;
+                        t
+                    };
+                    extract_zip(&ctx, &dest, &extract_root, base_done + *size)?;
                     let _ = std::fs::remove_file(&dest);
+                    base_done += *size;
+                }
+                EntryDef::File {
+                    target,
+                    urls,
+                    size,
+                    sha256,
+                    source: _,
+                } => {
+                    let url_list = entry_urls("", urls);
+                    let dest = root.join(target);
+                    let label = target.rsplit('/').next().unwrap_or(target.as_str());
+                    download_asset(&client, &dest, &url_list, *size, sha256, &ctx, base_done, label)?;
                     base_done += *size;
                 }
                 EntryDef::Split {
@@ -660,7 +721,7 @@ fn run_component_install(app: &AppHandle) -> Result<(), String> {
                         download_asset(
                             &client,
                             &pdest,
-                            &part.url,
+                            &[part.url.clone()],
                             part.size,
                             &part.sha256,
                             &ctx,
@@ -703,19 +764,20 @@ fn run_component_install(app: &AppHandle) -> Result<(), String> {
 }
 
 fn ctx_final_progress(app: &AppHandle, total: u64) {
-    let _ = app.emit(
-        "components-progress",
-        json!({
-            "component": "",
-            "title": "全部完成",
-            "phase": "done",
-            "file": "",
-            "done": total,
-            "total": total,
-            "file_done": total,
-            "file_total": total,
-        }),
-    );
+    let payload = json!({
+        "component": "",
+        "title": "全部完成",
+        "phase": "done",
+        "file": "",
+        "done": total,
+        "total": total,
+        "file_done": total,
+        "file_total": total,
+    });
+    if let Ok(mut g) = COMPONENT_PROGRESS.lock() {
+        *g = Some(payload.clone());
+    }
+    let _ = app.emit("components-progress", payload);
 }
 
 fn resolve_engine(app: &AppHandle) -> Result<EngineLaunch, String> {
@@ -1036,6 +1098,16 @@ fn components_status(app: AppHandle) -> Value {
     let manifest = load_component_manifest(false);
     let root = components_root();
     let components = build_components_payload(&root, &manifest);
+    let complete = !manifest.components.is_empty()
+        && manifest
+            .components
+            .iter()
+            .all(|c| component_installed(&root, c));
+    let installing = COMPONENT_INSTALLING.load(Ordering::SeqCst);
+    let progress = COMPONENT_PROGRESS
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
     match resolve_engine(&app) {
         Ok(l) => {
             let miss = inspect_components(&l.app_dir);
@@ -1045,6 +1117,9 @@ fn components_status(app: AppHandle) -> Value {
                 "data_dir": l.data_dir.to_string_lossy(),
                 "root": root.to_string_lossy(),
                 "missing": miss,
+                "complete": complete,
+                "installing": installing,
+                "progress": progress,
                 "manifest_version": manifest.version,
                 "components": components,
             })
@@ -1053,6 +1128,9 @@ fn components_status(app: AppHandle) -> Value {
             "ok": false,
             "error": e,
             "root": root.to_string_lossy(),
+            "complete": complete,
+            "installing": installing,
+            "progress": progress,
             "manifest_version": manifest.version,
             "components": components,
         }),
@@ -1065,6 +1143,9 @@ fn install_components(app: AppHandle) -> Result<Value, String> {
     if COMPONENT_INSTALLING.swap(true, Ordering::SeqCst) {
         return Err("组件正在安装中，请稍候".to_string());
     }
+    if let Ok(mut g) = COMPONENT_PROGRESS.lock() {
+        *g = None;
+    }
     let app2 = app.clone();
     std::thread::spawn(move || {
         let res = run_component_install(&app2);
@@ -1074,6 +1155,14 @@ fn install_components(app: AppHandle) -> Result<Value, String> {
                 let _ = app2.emit("components-done", json!({ "ok": true }));
             }
             Err(e) => {
+                if let Ok(mut g) = COMPONENT_PROGRESS.lock() {
+                    let mut payload = g.clone().unwrap_or_else(|| json!({}));
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("phase".into(), json!("error"));
+                        obj.insert("error".into(), json!(e));
+                    }
+                    *g = Some(payload);
+                }
                 let _ = app2.emit("components-done", json!({ "ok": false, "error": e }));
             }
         }
