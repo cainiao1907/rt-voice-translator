@@ -24,12 +24,12 @@
 
 | 文件 | 说明 |
 |---|---|
-| `RT Voice Translator_0.1.0_x64-setup.exe` | 轻量安装器（约 2 MB），仅包含程序壳 |
+| `RT.Voice.Translator_0.1.0_x64-setup.exe` | 轻量安装器（约 2 MB），仅包含程序壳 |
 | `engine-*.zip`、`runtime-*.zip`、`asr-*.zip`、`tts-*.zip`、`llm-*.zip`、`llm-*-p*.bin` | 首次运行向导自动下载的组件分卷（无需手动下载） |
 
 **安装步骤**
 
-1. 双击 `RT Voice Translator_0.1.0_x64-setup.exe` 安装（默认装到 `%LOCALAPPDATA%\RT Voice Translator`，无需管理员权限）。
+1. 双击 `RT.Voice.Translator_0.1.0_x64-setup.exe` 安装（默认装到 `%LOCALAPPDATA%\RT Voice Translator`，无需管理员权限）。
 2. 启动后会出现「安装必需组件」向导，列出缺失组件及大小（合计约 15 GB）：
 
    ![首次安装向导](docs/images/preview-install-wizard.png)
@@ -97,7 +97,7 @@ python -m venv .venv
 cd ui && npm install && cd ..
 cd src-tauri
 ..\ui\node_modules\.bin\tauri build --bundles nsis
-# 产物：src-tauri/target/release/bundle/nsis/RT Voice Translator_0.1.0_x64-setup.exe
+# 产物：src-tauri/target/release/bundle/nsis/RT.Voice.Translator_0.1.0_x64-setup.exe
 ```
 
 **构建组件分卷与清单**（需要先把大模型放到 `models/llm/`、`cache/whisper/`、`cache/tts/`、`cache/speaker/`，并把 `runtime/llama` 放到绿色包目录）：
