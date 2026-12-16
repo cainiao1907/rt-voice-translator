@@ -106,6 +106,7 @@ cd src-tauri
 .venv\Scripts\python.exe scripts\build_components_release.py --repo <owner>/<repo> --tag v0.1.0 --clean
 # 输出 dist/release_assets/*（每个 < 2 GB）并更新 components/manifest.json
 # 重新执行第 4 步，将新 manifest 嵌入安装器，然后上传资产到 GitHub Release
+.venv\Scripts\python.exe scripts\upload_release_assets.py --repo <owner>/<repo> --tag v0.1.0 --workers 5
 ```
 
 ## 目录结构
