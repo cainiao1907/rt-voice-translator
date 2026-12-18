@@ -105,6 +105,7 @@ import { call } from "./bridge";
 
   call("get_config").then(function (cfgAll) {
     applyConfig((cfgAll && cfgAll.overlay) || {});
-    if (cfg && cfg.enabled) invoke("sync_overlay").catch(function () {});
+    // 让壳按配置显示/隐藏（预创建的隐藏窗口在恢复窗口状态后可能被显示）
+    invoke("sync_overlay").catch(function () {});
   }).catch(function () {});
 })();

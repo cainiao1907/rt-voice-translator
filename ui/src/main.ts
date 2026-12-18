@@ -1014,5 +1014,18 @@ import { invoke } from "@tauri-apps/api/core";
   loadDevices();
   loadConfig();
   refreshState();
+  // 兜底：若引擎 ready 事件在页面订阅前就已发出，页面会错过它导致下拉全空；
+  // 这里轮询重试，直到配置加载成功（下拉有选项）为止。
+  var bootTries = 0;
+  var bootTimer = setInterval(function () {
+    bootTries += 1;
+    var ok = ($("sel-provider") as HTMLSelectElement).options.length > 0 &&
+             ($("sel-asr") as HTMLSelectElement).options.length > 0;
+    if (ok || bootTries > 40) { clearInterval(bootTimer); return; }
+    loadDevices();
+    loadConfig();
+    refreshState();
+    syncOverlay();
+  }, 1500);
   setInterval(refreshState, 3000);
 })();

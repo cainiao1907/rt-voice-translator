@@ -21,7 +21,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// 显示并聚焦主窗口（托盘左键 / 单实例二次启动）。
 fn show_main(app: &AppHandle) {
@@ -1285,13 +1285,18 @@ fn open_records_dir_impl(app: &AppHandle) {
     }
 }
 
-/// 桌面悬浮翻译窗：按引擎配置创建 / 更新 / 关闭（前端在配置保存后调用）。
-/// 复用 overlay.* 配置：enabled / width / height / locked / 字体与透明度由页面消费。
+/// 桌面悬浮翻译窗：按引擎配置显示/隐藏/更新（悬浮窗在 tauri.conf.json 中预创建为隐藏）。
+/// 注意不能在同步命令里用 WebviewWindowBuilder 创建窗口（会阻塞主线程事件循环导致全应用 IPC 卡死），
+/// 因此这里只操作已存在的窗口，并且本命令是 async（引擎查询放 spawn_blocking）。
 #[tauri::command]
-fn sync_overlay(app: AppHandle) -> Result<Value, String> {
+async fn sync_overlay(app: AppHandle) -> Result<Value, String> {
     let st: Arc<EngineState> = app.state::<Arc<EngineState>>().inner().clone();
-    let cfg = call_engine_blocking(&st, "get_config", Value::Null)
-        .map_err(|e| format!("读取配置失败：{e}"))?;
+    let cfg = tauri::async_runtime::spawn_blocking(move || {
+        call_engine_blocking(&st, "get_config", Value::Null)
+    })
+    .await
+    .map_err(|e| format!("内部错误：{e}"))?
+    .map_err(|e| format!("读取配置失败：{e}"))?;
     let ov = cfg.get("overlay").cloned().unwrap_or(json!({}));
     let enabled = ov.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
     let width = ov
@@ -1308,77 +1313,61 @@ fn sync_overlay(app: AppHandle) -> Result<Value, String> {
 
     match app.get_webview_window("overlay") {
         Some(w) => {
-            if !enabled {
-                let _ = w.close();
-                return Ok(json!({ "ok": true, "visible": false }));
-            }
             let _ = w.set_size(tauri::LogicalSize::new(width, height));
             let _ = w.set_ignore_cursor_events(locked);
             let _ = w.emit("overlay-config", ov.clone());
-            Ok(json!({ "ok": true, "visible": true }))
-        }
-        None => {
-            if !enabled {
-                return Ok(json!({ "ok": true, "visible": false }));
+            if enabled {
+                let _ = w.show();
+            } else {
+                let _ = w.hide();
             }
-            let win = WebviewWindowBuilder::new(
-                &app,
-                "overlay",
-                WebviewUrl::App("overlay.html".into()),
-            )
-            .title("桌面翻译")
-            .decorations(false)
-            .transparent(true)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .resizable(false)
-            .shadow(false)
-            .focused(false)
-            .inner_size(width, height)
-            .build()
-            .map_err(|e| format!("创建悬浮窗失败：{e}"))?;
-            let _ = win.set_ignore_cursor_events(locked);
-            Ok(json!({ "ok": true, "visible": true }))
+            Ok(json!({ "ok": true, "visible": enabled }))
         }
+        None => Ok(json!({ "ok": false, "error": "未找到悬浮窗（请检查安装包版本）" })),
     }
 }
 
 /// 导出录制文件（WAV 是二进制且可能很大，不走文本通道；源限制在录制目录内）。
 #[tauri::command]
-fn export_record_file(app: AppHandle, name: String, dest: String) -> Result<Value, String> {
+async fn export_record_file(app: AppHandle, name: String, dest: String) -> Result<Value, String> {
     let name = name.trim().to_string();
     if name.is_empty() || name.contains('\\') || name.contains('/') || name.contains("..") {
         return Err("非法文件名".to_string());
     }
     let st: Arc<EngineState> = app.state::<Arc<EngineState>>().inner().clone();
-    let dir: PathBuf = call_engine_blocking(&st, "get_config", Value::Null)
-        .ok()
-        .and_then(|cfg| {
-            cfg.pointer("/record/dir")
-                .and_then(|v| v.as_str())
-                .map(|s| PathBuf::from(s))
-        })
-        .or_else(|| {
-            resolve_engine(&app)
-                .ok()
-                .map(|l| l.data_dir.join("cache").join("records"))
-        })
-        .ok_or_else(|| "无法定位录制目录".to_string())?;
-    let dir_canon = dir
-        .canonicalize()
-        .map_err(|_| "录制目录不存在".to_string())?;
-    let src = dir.join(&name);
-    let src_canon = src.canonicalize().map_err(|_| "文件不存在".to_string())?;
-    if !src_canon.starts_with(&dir_canon) {
-        return Err("文件不在录制目录内".to_string());
-    }
-    let dest = clean_path(PathBuf::from(dest.trim()));
-    if dest.as_os_str().is_empty() {
-        return Err("目标路径无效".to_string());
-    }
-    std::fs::copy(&src_canon, &dest)
-        .map(|n| json!({ "ok": true, "bytes": n }))
-        .map_err(|e| format!("复制失败：{e}"))
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir: PathBuf = call_engine_blocking(&st, "get_config", Value::Null)
+            .ok()
+            .and_then(|cfg| {
+                cfg.pointer("/record/dir")
+                    .and_then(|v| v.as_str())
+                    .map(|s| PathBuf::from(s))
+            })
+            .or_else(|| {
+                resolve_engine(&app2)
+                    .ok()
+                    .map(|l| l.data_dir.join("cache").join("records"))
+            })
+            .ok_or_else(|| "无法定位录制目录".to_string())?;
+        let dir_canon = dir
+            .canonicalize()
+            .map_err(|_| "录制目录不存在".to_string())?;
+        let src = dir.join(&name);
+        let src_canon = src.canonicalize().map_err(|_| "文件不存在".to_string())?;
+        if !src_canon.starts_with(&dir_canon) {
+            return Err("文件不在录制目录内".to_string());
+        }
+        let dest = clean_path(PathBuf::from(dest.trim()));
+        if dest.as_os_str().is_empty() {
+            return Err("目标路径无效".to_string());
+        }
+        std::fs::copy(&src_canon, &dest)
+            .map(|n| json!({ "ok": true, "bytes": n }))
+            .map_err(|e| format!("复制失败：{e}"))
+    })
+    .await
+    .map_err(|e| format!("内部错误：{e}"))?
 }
 
 #[tauri::command]
@@ -1433,7 +1422,9 @@ fn main() {
                     let _ = window.hide();
                     api.prevent_close();
                 } else if window.label() == "overlay" {
-                    // 悬浮窗被关闭（顶栏 ✕）：通知主界面取消勾选，并把配置同步为关闭
+                    // 悬浮窗关闭请求 → 只隐藏，并把配置同步为关闭、通知主界面取消勾选
+                    let _ = window.hide();
+                    api.prevent_close();
                     let app = window.app_handle().clone();
                     let _ = app.emit("overlay-closed", json!({ "ok": true }));
                     std::thread::spawn(move || {

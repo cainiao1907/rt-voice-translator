@@ -28,12 +28,12 @@
 
 | 文件 | 说明 |
 |---|---|
-| `RT.Voice.Translator_0.3.0_x64-setup.exe` | 轻量安装器（约 2 MB），仅包含程序壳 |
+| `RT.Voice.Translator_0.3.1_x64-setup.exe` | 轻量安装器（约 2 MB），仅包含程序壳 |
 | `engine-01.zip`、`engine-02.zip`、`runtime-01.zip`、`tts-01.zip` | 自托管组件分卷（引擎+运行库+TTS，共约 3.2 GB，向导自动下载）；其余模型由向导直连 HuggingFace 上游获取 |
 
 **安装步骤**
 
-1. 双击 `RT.Voice.Translator_0.3.0_x64-setup.exe` 安装（默认装到 `%LOCALAPPDATA%\RT Voice Translator`，无需管理员权限）。
+1. 双击 `RT.Voice.Translator_0.3.1_x64-setup.exe` 安装（默认装到 `%LOCALAPPDATA%\RT Voice Translator`，无需管理员权限）。
 2. 启动后会出现「安装必需组件」向导，列出缺失组件及大小（合计约 15 GB）：
 
    ![首次安装向导](docs/images/preview-install-wizard.png)
