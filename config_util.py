@@ -131,7 +131,13 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "backlog_threshold": 1,
         "backlog_speed_boost": 1.35,
     },
-    "record": {"dir": str(ROOT / "cache" / "records"), "srt": True, "keep_max": 20},
+    "record": {
+        "dir": str(ROOT / "cache" / "records"),
+        "srt": True,
+        "keep_max": 20,
+        "wav_enabled": True,      # 录制音源 WAV（与字幕同时间轴对齐）
+        "prebuffer_sec": 60,      # 提前音源缓冲秒数（0=关闭）；「从某句开始录制」用
+    },
     "summary": {
         "enabled": True,       # 录制停止后自动生成纪要
         "provider": "llamacpp",  # llamacpp | ollama | openai | translator（复用翻译模型）

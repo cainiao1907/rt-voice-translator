@@ -15,6 +15,7 @@ pipeline_worker.py —— 实时翻译流水线
 
 from __future__ import annotations
 
+import collections
 import difflib
 import json
 import os
@@ -597,12 +598,29 @@ def is_hotword_echo(text: str, hotwords: str, audio_sec: float, no_speech: float
     return len(t) / max(0.2, audio_sec) < 4.0
 
 
-def compute_backlog_boost(backlog: int, threshold: int = 1, boost: float = 1.35,
-                          lag_sec: float = 0.0) -> float:
-    """积压提速倍率：排队句数越多、已经滞后越久，语速提得越多；未达阈值返回 1.0。
+def estimate_speak_sec(text: str, lang: str = "") -> float:
+    """估算 1.0x 语速下的朗读时长（秒）——积压提速按「时长债务」加权用。
 
-    「语速倍率的倍率」：最终语速 = base_speed * 返回值，再截到 4.0x。
-    backlog 是队列里还排着的句数（不含正在合成/播报的这一句）。
+    实测 OneCore 中文约 4.2 字/s、拉丁文约 14 字符/s；长句欠的时间远比句数多，
+    只按句数提速会让 8s 的长句堆出十几秒延迟。
+    """
+    t = (text or "").strip()
+    if not t:
+        return 0.0
+    cjk = sum(1 for ch in t if _is_cjk(ch))
+    other = len(t) - cjk
+    sec = cjk / 4.2 + other / 14.0
+    return max(0.3, min(60.0, sec))
+
+
+def compute_backlog_boost(backlog: int, threshold: int = 1, boost: float = 1.35,
+                          lag_sec: float = 0.0, pending_sec: float = 0.0) -> float:
+    """积压提速倍率：排队句数 + 预计朗读时长 + 已滞后时间，三路加权。
+
+    backlog 是队列里还排着的句数（不含正在合成/播报的这一句）；
+    pending_sec 是这些句在 1.0x 语速下的预计朗读总时长 —— 长句债。
+    目标：尽量把积压压回两句以内，保持最短延迟。返回「语速倍率的倍率」，
+    最终语速 = base_speed * 返回值，再截到 4.0x。
     """
     th = max(1, int(threshold))
     pending = max(0, int(backlog))
@@ -610,6 +628,9 @@ def compute_backlog_boost(backlog: int, threshold: int = 1, boost: float = 1.35,
         return 1.0
     over = pending - th
     factor = max(1.0, float(boost)) + 0.18 * over
+    if pending_sec > 0:
+        # 长句债务：欠的朗读秒数越多提得越快（上限 +1.6）
+        factor += min(1.6, float(pending_sec) * 0.10)
     if lag_sec > 2.0:
         # 已滞后本身也说明追不上：每多滞后 1s 再加一点，最多加 0.9
         factor += min(0.9, (lag_sec - 2.0) * 0.07)
@@ -2153,6 +2174,14 @@ class PipelineWorker:
         # 连续跳过计数：积压到一定程度会逐句丢，逐句丢不如一次性清空（见 _tts_loop）
         self._tts_skip_run = 0
 
+        # 提前音源缓冲（会议纪要「从某句开始录制」用）：
+        # 环形保存最近 N 秒 16k 音频（record.prebuffer_sec，0=关闭），
+        # 点击录制并选择历史句时回填，音源与字幕共用同一时间轴。
+        self._prebuf_sec = max(0.0, float(cfg.get("record", {}).get("prebuffer_sec", 60) or 0))
+        self._prebuf: "collections.deque" = collections.deque()  # [(ts, float32 16k)]
+        self._prebuf_samples = 0
+        self._audio_rec: Optional[Any] = None  # AudioRecorder（录制音源 WAV）
+
         self._asr_model = None
         self._speaking = threading.Event()
         # 说话人分离
@@ -2521,6 +2550,48 @@ class PipelineWorker:
         self.log("已恢复监听")
         self.bus.put(ev_status("监听中"))
 
+    # -- 录制音源（WAV）+ 提前缓冲 ------------------------------------------
+    def _prebuf_push(self, chunk: np.ndarray, ts: float) -> None:
+        self._prebuf.append((ts, chunk))
+        self._prebuf_samples += int(chunk.size)
+        max_samples = int(self._prebuf_sec * TARGET_SR)
+        while self._prebuf_samples > max_samples and self._prebuf:
+            _t, old = self._prebuf.popleft()
+            self._prebuf_samples -= int(old.size)
+
+    def prebuffer_range(self) -> Tuple[float, float]:
+        """提前缓冲当前覆盖的时间范围 [最早, 最晚]；无缓冲返回 (0, 0)。"""
+        if not self._prebuf:
+            return 0.0, 0.0
+        return self._prebuf[0][0], self._prebuf[-1][0]
+
+    def start_audio_capture(self, path: Path, t0: float, from_ts: float = 0.0) -> str:
+        """开始连续录制音源 WAV；from_ts 早于当前时用提前缓冲回填。
+
+        AudioRecorder 的零点 t0 与 SessionRecorder 一致，
+        回填块按各自墙上时钟写入 → 音源与字幕时间戳严格对齐。
+        """
+        from recorder import AudioRecorder
+
+        rec_a = AudioRecorder(Path(path), float(t0))
+        self._audio_rec = rec_a
+        if from_ts and from_ts < time.time() - 0.5:
+            for ts, chunk in list(self._prebuf):
+                if ts >= from_ts:
+                    rec_a.feed(chunk, ts)
+        return str(rec_a.path)
+
+    def stop_audio_capture(self) -> Optional[str]:
+        rec_a = self._audio_rec
+        self._audio_rec = None
+        if rec_a is None:
+            return None
+        try:
+            p = rec_a.stop()
+            return str(p) if p else None
+        except Exception:
+            return None
+
     def _capture_loop(self) -> None:
         asr_cfg = self.cfg.get("asr", {})
         block_ms = self.capture.block_ms
@@ -2584,6 +2655,23 @@ class PipelineWorker:
 
             if block is not None:
                 last_ok = now
+                # 提前音源缓冲 + 录制音源：16k 连续时间轴，与字幕时钟对齐
+                if self._prebuf_sec > 0:
+                    try:
+                        self._prebuf_push(block, now)
+                    except Exception:
+                        pass
+                rec_a = self._audio_rec
+                if rec_a is not None:
+                    try:
+                        rec_a.feed(block, now)
+                    except Exception as exc:
+                        self.log(f"音源录制写入失败，已停止录音：{exc}", "warn")
+                        try:
+                            rec_a.stop()
+                        except Exception:
+                            pass
+                        self._audio_rec = None
                 rms_sum += float(np.sqrt(np.mean(np.square(block, dtype=np.float64)) + 1e-12))
                 rms_n += 1
                 for audio in seg.push(block):
@@ -2971,6 +3059,7 @@ class PipelineWorker:
                     "t_end": now,
                     "speaker": self._last_spk,
                     "src_dur": dur,
+                    "est_speak": estimate_speak_sec(speak_tgt, self.opt.target_lang),
                 }
             )
         return True
@@ -3153,6 +3242,7 @@ class PipelineWorker:
                             "t_end": t_end,
                             "speaker": spk,
                             "src_dur": max(0.4, len(audio) / TARGET_SR * ratio),
+                            "est_speak": estimate_speak_sec(speak_tgt, self.opt.target_lang),
                         }
                     )
                 return
@@ -3231,7 +3321,8 @@ class PipelineWorker:
                 sent_sec = seg_total_sec * max(1, len(sent)) / chars_total
                 dropped = self.tts_q.put_drop(
                     {"text": speak_tgt, "lang": self.opt.target_lang,
-                     "t_end": t_end, "speaker": spk, "src_dur": sent_sec}
+                     "t_end": t_end, "speaker": spk, "src_dur": sent_sec,
+                     "est_speak": estimate_speak_sec(speak_tgt, self.opt.target_lang)}
                 )
                 if dropped:
                     self.log(
@@ -3281,13 +3372,19 @@ class PipelineWorker:
                 hi = float(tts_cfg.get("auto_speed_max", 3.0))
                 lo = float(tts_cfg.get("auto_speed_min", 0.8))
 
-                # 智能积压调速：看「后面还排着几句」+「当前已滞后多久」决定倍率，
-                # 积压越多提速越明显；同传与非同传共用这条消费路径，两种模式都生效。
+                # 智能积压调速：句数 + 长句时长债 + 滞后秒数三路加权，
+                # 目标把积压压回两句以内；同传与非同传共用这条消费路径。
                 backlog_th = max(1, int(tts_cfg.get("backlog_threshold", 1)))
                 backlog_boost = float(tts_cfg.get("backlog_speed_boost", 1.35))
                 backlog = self.tts_q.qsize()
+                try:
+                    pending_sec = sum(
+                        float(it.get("est_speak") or 0.0) for it in list(self.tts_q.queue)
+                    )
+                except Exception:
+                    pending_sec = 0.0
                 boost = (
-                    compute_backlog_boost(backlog, backlog_th, backlog_boost, lag)
+                    compute_backlog_boost(backlog, backlog_th, backlog_boost, lag, pending_sec)
                     if backlog_on
                     else 1.0
                 )
@@ -3354,7 +3451,9 @@ class PipelineWorker:
                     speed_note = f" · 语速 {speed:.2f}x"
                 if backlog_on and backlog >= backlog_th:
                     ratio = speed / base_speed if base_speed > 0 else 1.0
-                    speed_note += f"（积压 {backlog} 句，提速 {ratio:.2f} 倍）"
+                    speed_note += (
+                        f"（积压 {backlog} 句/{pending_sec:.0f}s，提速 {ratio:.2f} 倍）"
+                    )
                 self.log(
                     f"播报 {len(audio) / sr:.1f}s · 合成 {tts_ms:.0f}ms · 出声滞后 {lag_ms:.0f}ms"
                     f" · 引擎 {engine}{speed_note}"

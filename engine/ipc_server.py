@@ -242,17 +242,28 @@ def _h_pause_toggle(p: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _h_start_record(p: Dict[str, Any]) -> Dict[str, Any]:
-    raw = p.get("from_index")
     from_index: Optional[int] = None
+    from_ts: Optional[float] = None
+    raw = p.get("from_index")
     if raw is not None:
         try:
             from_index = int(raw)
         except (TypeError, ValueError):
             raise CmdError("from_index 必须是整数或 null")
-    r = ws.start_record(from_index)
+    raw_ts = p.get("from_ts")
+    if raw_ts is not None:
+        try:
+            from_ts = float(raw_ts)
+        except (TypeError, ValueError):
+            raise CmdError("from_ts 必须是数字或 null")
+    r = ws.start_record(from_index, from_ts)
     if not r.get("ok"):
         raise CmdError(str(r.get("error") or "无法开始录制"))
     return r
+
+
+def _h_record_prebuffer(p: Dict[str, Any]) -> Dict[str, Any]:
+    return ws.record_prebuffer()
 
 
 def _h_stop_record(p: Dict[str, Any]) -> Dict[str, Any]:
@@ -326,6 +337,7 @@ COMMANDS: Dict[str, Callable[[Dict[str, Any]], Dict[str, Any]]] = {
     "pause_toggle": _h_pause_toggle,
     "start_record": _h_start_record,
     "stop_record": _h_stop_record,
+    "record_prebuffer": _h_record_prebuffer,
     "list_record_files": _h_list_record_files,
     "read_record_file": _h_read_record_file,
     "generate_summary": _h_generate_summary,

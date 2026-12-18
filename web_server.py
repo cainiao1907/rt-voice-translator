@@ -316,7 +316,12 @@ def pause_pipeline() -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 录制
 # ---------------------------------------------------------------------------
-def start_record(from_index: Optional[int] = None) -> Dict[str, Any]:
+def start_record(from_index: Optional[int] = None, from_ts: Optional[float] = None) -> Dict[str, Any]:
+    """开始录制；from_ts（或旧的 from_index）指定从历史某句开始（补录）。
+
+    from_ts：只补录该时刻之后的字幕句；音源用「提前缓冲」回填
+    （record.prebuffer_sec，默认 60s，超出部分音频为静音、文字齐全）。
+    """
     with STATE._state_lock:
         if STATE.recorder is not None and getattr(STATE.recorder, "active", False):
             return {"ok": False, "error": "已经在录制"}
@@ -328,7 +333,13 @@ def start_record(from_index: Optional[int] = None) -> Dict[str, Any]:
         tgt = str(mt.get("target_lang", "zh"))
         r = rec.SessionRecorder(out_dir, src, tgt, want_srt=bool(rcfg.get("srt", True)))
         hist: List[Dict[str, Any]] = []
-        if from_index is not None:
+        if from_ts is not None:
+            try:
+                ft = float(from_ts)
+                hist = [h for h in STATE.history if float(h.get("ts") or 0) >= ft]
+            except Exception:
+                hist = []
+        elif from_index is not None:
             try:
                 hist = list(STATE.history[: int(from_index) + 1])
             except Exception:
@@ -339,9 +350,29 @@ def start_record(from_index: Optional[int] = None) -> Dict[str, Any]:
             return {"ok": False, "error": f"无法创建录制文件：{exc}"}
         STATE.recorder = r
         STATE.record_path = Path(path)
-    STATE.push_log(f"开始录制 → {Path(path).name}" + (f"（含前 {len(hist)} 句）" if hist else ""))
+        # 音源录制：与字幕同一条时间轴（零点 = SessionRecorder._t0）
+        wav_path = ""
+        if bool(rcfg.get("wav_enabled", True)) and STATE.worker is not None:
+            try:
+                backfill_ts = 0.0
+                if from_ts is not None:
+                    backfill_ts = float(from_ts)
+                elif hist:
+                    backfill_ts = float(hist[0].get("ts") or 0.0)
+                wav_path = STATE.worker.start_audio_capture(
+                    Path(path).with_suffix(".wav"), float(r.t0), backfill_ts
+                )
+            except Exception as exc:
+                wav_path = ""
+                STATE.push_log(f"音源录制启动失败（本次只有文字）：{exc}", "warn")
+        extra = ""
+        if hist:
+            extra = f"（含前 {len(hist)} 句）"
+        if wav_path:
+            extra += " · 含音源"
+    STATE.push_log(f"开始录制 → {Path(path).name}{extra}")
     STATE.broadcast({"type": "record_state", "recording": True, "count": 0})
-    return {"ok": True, "path": str(path)}
+    return {"ok": True, "path": str(path), "wav": wav_path}
 
 
 def stop_record(silent: bool = False) -> Dict[str, Any]:
@@ -350,6 +381,13 @@ def stop_record(silent: bool = False) -> Dict[str, Any]:
         STATE.recorder = None
         if r is None:
             return {"ok": True}
+        # 先停音源（与文字同一时间轴），再收尾字幕文件
+        wav = ""
+        if STATE.worker is not None:
+            try:
+                wav = STATE.worker.stop_audio_capture() or ""
+            except Exception:
+                wav = ""
         try:
             path = r.stop()
         except Exception as exc:
@@ -357,11 +395,12 @@ def stop_record(silent: bool = False) -> Dict[str, Any]:
         if path is None:
             return {"ok": True}
         STATE.record_path = Path(path)
-    STATE.push_log(f"录制已保存（{r.count} 句）→ {path}")
+    wav_note = " · 含音源" if wav else ""
+    STATE.push_log(f"录制已保存（{r.count} 句{wav_note}）→ {path}")
     STATE.broadcast({"type": "record_state", "recording": False, "count": r.count})
     if not silent and STATE.cfg.get("summary", {}).get("enabled", True):
         generate_summary(record_path=STATE.record_path, count=r.count)
-    return {"ok": True, "path": str(path), "count": r.count}
+    return {"ok": True, "path": str(path), "wav": wav, "count": r.count}
 
 
 # ---------------------------------------------------------------------------
@@ -463,7 +502,7 @@ def test_output_device(index: int) -> Dict[str, Any]:
 
 
 def record_files() -> List[Dict[str, Any]]:
-    """列出录制目录里的 .txt 及同名 .srt（按时间倒序，最多 50 份）。"""
+    """列出录制目录里的 .txt 及同名 .srt/.wav（按时间倒序，最多 50 份）。"""
     d = _record_dir()
     if not d.exists():
         return []
@@ -474,14 +513,43 @@ def record_files() -> List[Dict[str, Any]]:
         return []
     for p in items:
         srt = p.with_suffix(".srt")
+        wav = p.with_suffix(".wav")
         st = p.stat()
         out.append({
             "name": p.name,
             "has_srt": srt.exists(),
+            "has_wav": wav.exists(),
+            "wav_size": wav.stat().st_size if wav.exists() else 0,
             "size": st.st_size,
             "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
         })
     return out
+
+
+def record_prebuffer() -> Dict[str, Any]:
+    """「从某句开始录制」的数据源：提前缓冲范围 + 可选的历史句列表。
+
+    只有缓冲窗口内的句子才能保证音源完整；更早的句子仍可从那里开始
+    （音频从缓冲起点开始、文字齐全，之前是静音）。
+    """
+    w = STATE.worker
+    if w is None:
+        return {"available": False, "sentences": []}
+    start, end = w.prebuffer_range()
+    if not start:
+        return {"available": False, "sentences": []}
+    sentences = [
+        {"ts": float(h.get("ts") or 0), "src": h.get("src") or "", "tgt": h.get("tgt") or ""}
+        for h in STATE.history
+        if float(h.get("ts") or 0) >= start
+    ][-50:]
+    return {
+        "available": True,
+        "start": start,
+        "end": end,
+        "window_sec": round(end - start, 1),
+        "sentences": sentences,
+    }
 
 
 def _glossary_path() -> Path:
@@ -739,12 +807,18 @@ class Handler(BaseHTTPRequestHandler):
             if body is None:
                 return
             from_index = body.get("from_index")
+            from_ts = body.get("from_ts")
             try:
                 fi = int(from_index) if from_index is not None else None
             except (TypeError, ValueError):
                 self._json({"ok": False, "error": "from_index 无效"}, 400)
                 return
-            self._json(start_record(fi))
+            try:
+                ft = float(from_ts) if from_ts is not None else None
+            except (TypeError, ValueError):
+                self._json({"ok": False, "error": "from_ts 无效"}, 400)
+                return
+            self._json(start_record(fi, ft))
         elif path == "/api/record/stop":
             self._json(stop_record())
         elif path == "/api/summary":

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>桌面翻译</title>
+<style>
+  :root {
+    --ov-font: 22px;
+    --ov-bg: rgba(11, 13, 16, 0.86);
+    --ov-fg: #ffffff;
+    --ov-fg-src: #9aa3ae;
+  }
+  html, body {
+    margin: 0; height: 100%; background: transparent; overflow: hidden;
+    font-family: "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+    user-select: none; -webkit-user-select: none;
+  }
+  #bar {
+    height: 26px; display: flex; align-items: center; justify-content: flex-end;
+    gap: 8px; padding: 0 10px; border-radius: 10px 10px 0 0;
+    background: rgba(0, 0, 0, 0.6); opacity: 0; transition: opacity 0.15s ease;
+  }
+  body:hover #bar { opacity: 1; }
+  #bar span { flex: 1; font-size: 11px; color: #9aa3ae; }
+  #bar button {
+    border: none; background: transparent; color: #d8dde3; font-size: 13px;
+    cursor: pointer; padding: 2px 4px; border-radius: 4px; line-height: 1;
+  }
+  #bar button:hover { background: rgba(255,255,255,0.14); color: #fff; }
+  #stage {
+    height: calc(100% - 26px); box-sizing: border-box;
+    padding: 8px 14px 10px; border-radius: 0 0 10px 10px;
+    background: var(--ov-bg); overflow: hidden;
+    display: flex; flex-direction: column; justify-content: flex-end;
+  }
+  .ov-card { margin: 0 0 6px; line-height: 1.45; }
+  .ov-card:last-child { margin-bottom: 0; }
+  .ov-src { font-size: 0.62em; color: var(--ov-fg-src); opacity: 0.9; }
+  .ov-tgt { font-size: var(--ov-font); color: var(--ov-fg); }
+  .ov-partial .ov-tgt { opacity: 0.75; }
+  .ov-status { font-size: 11px; color: #9aa3ae; opacity: 0.85; }
+</style>
+</head>
+<body>
+<div id="bar" data-tauri-drag-region>
+  <span id="ov-status">就绪</span>
+  <button id="ov-lock" title="锁定（点击穿透，到主界面解锁）">🔒</button>
+  <button id="ov-close" title="关闭悬浮窗">✕</button>
+</div>
+<div id="stage"></div>
+<script type="module" src="/src/overlay.ts"></script>
+</body>
+</html>

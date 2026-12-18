@@ -86,6 +86,17 @@
     </section>
 
     <section class="card">
+      <h3>云 API（翻译 / 纪要）</h3>
+      <div class="field-grid">
+        <label class="field"><span class="field-label">翻译 API 地址</span><input id="inp-cloud-url" type="text" placeholder="https://api.deepseek.com/v1"></label>
+        <label class="field"><span class="field-label">翻译 API Key</span><input id="inp-cloud-key" type="password" placeholder="sk-..."></label>
+        <label class="field"><span class="field-label">纪要 API 地址</span><input id="inp-sum-url" type="text" placeholder="https://api.deepseek.com/v1"></label>
+        <label class="field"><span class="field-label">纪要 API Key</span><input id="inp-sum-key" type="password" placeholder="sk-..."></label>
+      </div>
+      <p class="hint">翻译引擎或纪要引擎选「云 API」时生效（OpenAI 兼容协议 / DeepL）。DeepL 地址填 https://api-free.deepl.com/v2（免费）或 https://api.deepl.com/v2。Key 保存后界面只显示 ********，留着不动即不修改。</p>
+    </section>
+
+    <section class="card">
       <h3>合成（TTS）</h3>
       <div class="field-grid">
         <label class="field"><span class="field-label">TTS 引擎</span><select id="sel-tts"></select></label>
@@ -96,7 +107,33 @@
         <label class="check"><input id="chk-backlog-speed" type="checkbox" checked><span>积压提速</span></label>
       </div>
       <label class="field"><span class="field-label">积压提速阈值（排队句数）</span><select id="sel-backlog"></select></label>
-      <p class="hint">开启「积压提速」后，排队等待播报的句子数达到阈值会自动提高语速（积压越多、滞后越久语速越快，最高 4.0x），优先把内容全部播完而不是跳过；同时至少保留 8 句缓冲。</p>
+      <p class="hint">开启「积压提速」后，排队等待播报的句子数与**句子的预计朗读时长**共同决定提速倍率（积压越多、长句越多、滞后越久语速越快，最高 4.0x），目标把积压压回两句以内，优先把内容全部播完而不是跳过；同时至少保留 8 句缓冲。</p>
+    </section>
+
+    <section class="card">
+      <h3>桌面悬浮翻译</h3>
+      <div class="checks">
+        <label class="check"><input id="chk-overlay" type="checkbox"><span>显示桌面悬浮字幕</span></label>
+        <label class="check"><input id="chk-overlay-src" type="checkbox" checked><span>显示原文</span></label>
+        <label class="check"><input id="chk-overlay-lock" type="checkbox"><span>锁定（点击穿透）</span></label>
+      </div>
+      <div class="field-grid">
+        <label class="field"><span class="field-label">字号</span><input id="inp-ov-font" type="number" min="12" max="48" step="1"></label>
+        <label class="field"><span class="field-label">宽度</span><input id="inp-ov-width" type="number" min="360" max="1400" step="20"></label>
+        <label class="field"><span class="field-label">高度</span><input id="inp-ov-height" type="number" min="140" max="900" step="10"></label>
+        <label class="field"><span class="field-label">背景不透明度 %</span><input id="inp-ov-bg" type="number" min="5" max="100" step="5"></label>
+        <label class="field"><span class="field-label">文字不透明度 %</span><input id="inp-ov-text" type="number" min="10" max="100" step="5"></label>
+      </div>
+      <p class="hint">悬浮窗始终置顶（像桌面歌词）；顶栏可拖动位置、可关闭；锁定后鼠标穿透，需回这里解锁。保存配置后立即生效。</p>
+    </section>
+
+    <section class="card">
+      <h3>录制</h3>
+      <div class="checks">
+        <label class="check"><input id="chk-wav" type="checkbox" checked><span>录制音源（WAV，与字幕时间轴对齐）</span></label>
+      </div>
+      <label class="field"><span class="field-label">提前音源缓冲（秒，0=关闭）</span><input id="inp-prebuf" type="number" min="0" max="120" step="5"></label>
+      <p class="hint">开启后点击「录制」可选择从历史某一句开始：1 分钟内的音源与文字同步回填（改设置需重开翻译生效）。</p>
     </section>
 
     <section class="card">
@@ -172,6 +209,21 @@
     <div class="modal-actions">
       <span></span>
       <button id="btn-glossary-save" class="btn btn-primary">保存术语表</button>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 录制：选择起始句 ============ -->
+<div class="modal hidden" id="record-modal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>开始录制</h2>
+      <button id="btn-record-cancel" class="btn btn-ghost">取消</button>
+    </div>
+    <div class="modal-body">
+      <button id="btn-record-now" class="btn btn-primary" style="width:100%">从现在开始（不回溯）</button>
+      <p class="hint" id="prebuf-hint" style="margin-top:10px"></p>
+      <div id="record-sentences" class="sent-list"></div>
     </div>
   </div>
 </div>

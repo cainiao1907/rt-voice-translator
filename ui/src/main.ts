@@ -44,6 +44,8 @@ import { invoke } from "@tauri-apps/api/core";
   var summaryModal = $("summary-modal"), summaryBody = $("summary-body"), summaryPath = $("summary-path");
   var exportModal = $("export-modal"), exportList = $("export-list");
   var glossaryModal = $("glossary-modal"), glossaryText = $("glossary-text") as HTMLTextAreaElement, glossaryPath = $("glossary-path");
+  var recordModal = $("record-modal"), recordList = $("record-sentences"), prebufHint = $("prebuf-hint");
+  var MASK = "********";
 
   var partialEl = null, recording = false;
   var lastSummaryMd = "", lastSummaryPath = "";
@@ -133,6 +135,18 @@ import { invoke } from "@tauri-apps/api/core";
       .then(function (d) { return saveTextFile(d.name, d.content); })
       .then(function (p) { if (p) addLog("已导出 → " + p, "ok"); })
       .catch(function (e) { addLog("导出失败：" + (e && e.message ? e.message : e), "error"); });
+  }
+
+  // WAV 音源较大且是二进制：走 Rust 复制命令导出（源限制在录制目录内）
+  function exportWav(name) {
+    var wavName = name.replace(/\.txt$/, ".wav");
+    save({ defaultPath: wavName, filters: [{ name: "WAV", extensions: ["wav"] }] })
+      .then(function (p) {
+        if (!p) return null;
+        return invoke("export_record_file", { name: wavName, dest: p }).then(function () { return p; });
+      })
+      .then(function (p) { if (p) addLog("音源已导出 → " + p, "ok"); })
+      .catch(function (e) { addLog("导出音源失败：" + (e && e.message ? e.message : e), "error"); });
   }
 
   // ---- 字幕 ----
@@ -408,6 +422,11 @@ import { invoke } from "@tauri-apps/api/core";
   function connect() {
     onEngineEvent(function (ev) { handleEvent(ev); });
     listen("components-progress", function (e: any) { onComponentsProgress(e.payload); }).catch(function () {});
+    // 悬浮窗顶栏 ✕ 关闭 → 主界面取消勾选
+    listen("overlay-closed", function () {
+      ($("chk-overlay") as HTMLInputElement).checked = false;
+      addLog("桌面悬浮字幕已关闭", "info");
+    }).catch(function () {});
     listen("components-done", function (e: any) {
       var p = e.payload || {};
       installingComponents = false;
@@ -439,6 +458,8 @@ import { invoke } from "@tauri-apps/api/core";
         loadDevices();
         loadConfig();
         refreshState();
+        // 悬浮字幕若在上次会话中开启，配置就绪后恢复显示
+        syncOverlay();
         // 注意：不要在 ready 时关闭组件向导——引擎可能在其余组件仍在下载/解压时先就绪，
         // 向导只有全部组件安装完成（components-done）或用户手动关闭后才隐藏。
         if (!installingComponents) refreshComponentsInfo();
@@ -502,6 +523,19 @@ import { invoke } from "@tauri-apps/api/core";
       o.value = String(n); o.textContent = fmt(n); sel.appendChild(o);
     });
     if (isFinite(v) && v > 0) sel.value = String(v);
+  }
+
+  function clampNum(input, min, max, def) {
+    var v = parseFloat(input.value);
+    if (!isFinite(v)) v = def;
+    return Math.max(min, Math.min(max, v));
+  }
+
+  function pad2(n) { return ("0" + n).slice(-2); }
+
+  // 配置保存成功后同步桌面悬浮窗（创建/更新/关闭）
+  function syncOverlay() {
+    invoke("sync_overlay").catch(function () {});
   }
 
   function modelLabel(v) {
@@ -615,6 +649,28 @@ import { invoke } from "@tauri-apps/api/core";
       $("chk-sum-auto").checked = sm.enabled !== false;
       $("inp-pending").value = q.max_pending != null ? q.max_pending : 12;
 
+      // 云 API（保存后界面只回显 ********；留着不动即不修改 Key）
+      $("inp-cloud-url").value = mt.cloud_base_url || "";
+      $("inp-cloud-key").value = mt.cloud_api_key || "";
+      $("inp-sum-url").value = sm.base_url || "";
+      $("inp-sum-key").value = sm.api_key || "";
+
+      // 桌面悬浮翻译
+      var ov = cfg.overlay || {};
+      $("chk-overlay").checked = !!ov.enabled;
+      $("chk-overlay-src").checked = ov.show_source !== false;
+      $("chk-overlay-lock").checked = !!ov.locked;
+      $("inp-ov-font").value = ov.font_size != null ? ov.font_size : 22;
+      $("inp-ov-width").value = ov.width != null ? ov.width : 1000;
+      $("inp-ov-height").value = ov.height != null ? ov.height : 220;
+      $("inp-ov-bg").value = ov.opacity != null ? Math.round(ov.opacity * 100) : 86;
+      $("inp-ov-text").value = ov.text_opacity != null ? Math.round(ov.text_opacity * 100) : 100;
+
+      // 录制
+      var rc = cfg.record || {};
+      $("chk-wav").checked = rc.wav_enabled !== false;
+      $("inp-prebuf").value = rc.prebuffer_sec != null ? rc.prebuffer_sec : 60;
+
       if (cfg.audio) {
         cfgAudio = cfg.audio;
         applyAudioSelection();
@@ -649,6 +705,7 @@ import { invoke } from "@tauri-apps/api/core";
         source_lang: $("sel-src").value,
         target_lang: $("sel-tgt").value,
         provider: provider,
+        cloud_base_url: $("inp-cloud-url").value.trim(),
       },
       tts: {
         enabled: $("chk-speak").checked,
@@ -662,9 +719,31 @@ import { invoke } from "@tauri-apps/api/core";
         provider: $("sel-sum-provider").value,
         model: sumModelVal || "qwen2.5-7b-Q4_K_M.gguf",
         enabled: $("chk-sum-auto").checked,
+        base_url: $("inp-sum-url").value.trim(),
+      },
+      record: {
+        wav_enabled: $("chk-wav").checked,
+        prebuffer_sec: clampNum($("inp-prebuf"), 0, 120, 60),
+      },
+      overlay: {
+        enabled: $("chk-overlay").checked,
+        show_source: $("chk-overlay-src").checked,
+        locked: $("chk-overlay-lock").checked,
+        font_size: clampNum($("inp-ov-font"), 12, 48, 22),
+        width: clampNum($("inp-ov-width"), 360, 1400, 1000),
+        height: clampNum($("inp-ov-height"), 140, 900, 220),
+        opacity: clampNum($("inp-ov-bg"), 5, 100, 86) / 100,
+        text_opacity: clampNum($("inp-ov-text"), 10, 100, 100) / 100,
       },
       queue: { max_pending: parseInt($("inp-pending").value, 10) || 12 },
     };
+    // 脱敏占位符不回传，避免把真实 Key 覆盖成 ********
+    if ($("inp-cloud-key").value && $("inp-cloud-key").value !== MASK) {
+      cfg.mt.cloud_api_key = $("inp-cloud-key").value;
+    }
+    if ($("inp-sum-key").value && $("inp-sum-key").value !== MASK) {
+      cfg.summary.api_key = $("inp-sum-key").value;
+    }
     if (provider === "ollama") cfg.mt.model = modelVal || "hy-mt3:7b";
     else if (provider === "llamacpp") cfg.mt.llamacpp_model = modelVal || "models/llm/hy-mt3-7b-Q4_K_M.gguf";
     else cfg.mt.cloud_model = modelVal;
@@ -719,6 +798,13 @@ import { invoke } from "@tauri-apps/api/core";
           b2.addEventListener("click", function () { downloadRecord(srtName); });
           btns.appendChild(b2);
         }
+        if (f.has_wav) {
+          var b3 = document.createElement("button");
+          b3.className = "btn btn-secondary btn-sm"; b3.textContent = "WAV";
+          b3.title = "导出音源（与字幕同时间轴）";
+          b3.addEventListener("click", function () { exportWav(f.name); });
+          btns.appendChild(b3);
+        }
         row.appendChild(info); row.appendChild(btns);
         exportList.appendChild(row);
       });
@@ -757,6 +843,7 @@ import { invoke } from "@tauri-apps/api/core";
     }
     post("/api/config", collectConfig(), function (r) {
       if (!r.ok) { addLog("保存配置失败：" + r.error, "error"); return; }
+      syncOverlay();
       post("/api/start", {}, function (r) {
         if (r.ok) addLog("已开始翻译", "ok"); else addLog(r.error || "启动失败", "error");
         refreshState();
@@ -766,20 +853,67 @@ import { invoke } from "@tauri-apps/api/core";
   btnStop.addEventListener("click", function () { post("/api/stop", {}, function () { addLog("已停止"); refreshState(); }); });
   btnPause.addEventListener("click", function () { post("/api/pause", {}, function (r) { addLog(r.paused ? "已暂停" : "已继续"); refreshState(); }); });
 
+  // ---- 录制：选择起始句 ----
+  function doStartRecord(params) {
+    post("/api/record/start", params || {}, function (r) {
+      recordModal.classList.add("hidden");
+      if (r.ok) {
+        setRecordState(true, 0);
+        addLog("开始录制" + (params && params.from_ts ? "（从所选句回溯音源与文字）" : ""), "ok");
+      } else addLog(r.error || "开始录制失败", "error");
+    });
+  }
+
+  function openRecordModal() {
+    recordModal.classList.remove("hidden");
+    recordList.innerHTML = "<p class='hint'>加载中 …</p>";
+    prebufHint.textContent = "";
+    call("record_prebuffer").then(function (d) {
+      recordList.innerHTML = "";
+      if (d && d.available) {
+        prebufHint.textContent =
+          "提前音源缓冲已就绪（最近 " + (d.window_sec || 0) + " 秒）。点击任意一句：音源与文字从该句同步回填；选择更早的句子时音频从缓冲起点开始（文字齐全）。";
+        (d.sentences || []).slice().reverse().forEach(function (s) {
+          var row = document.createElement("div");
+          row.className = "sent-item";
+          var tsEl = document.createElement("div");
+          tsEl.className = "sent-ts";
+          var dt = new Date((s.ts || 0) * 1000);
+          tsEl.textContent = pad2(dt.getHours()) + ":" + pad2(dt.getMinutes()) + ":" + pad2(dt.getSeconds());
+          var tx = document.createElement("div");
+          tx.className = "sent-text";
+          tx.textContent = (s.tgt || s.src || "").slice(0, 60) || "（空）";
+          row.appendChild(tsEl);
+          row.appendChild(tx);
+          row.addEventListener("click", function () { doStartRecord({ from_ts: s.ts }); });
+          recordList.appendChild(row);
+        });
+        if (!recordList.children.length) {
+          recordList.innerHTML = "<p class='hint'>缓冲窗口内还没有字幕句，可从现在开始录制。</p>";
+        }
+      } else {
+        prebufHint.textContent =
+          "提前音源缓冲未启用或翻译未运行：仍可从现在开始录制。可在「设置 → 录制」开启缓冲（改后需重开翻译生效）。";
+      }
+    }).catch(function () {
+      recordList.innerHTML = "";
+      prebufHint.textContent = "无法读取提前缓冲状态，可从现在开始录制。";
+    });
+  }
+
   btnRecord.addEventListener("click", function () {
     if (recording) {
       post("/api/record/stop", {}, function (r) {
         if (!r.ok) addLog(r.error || "停止录制失败", "error");
-        else addLog("录制已保存（" + (r.count || 0) + " 句）", "ok");
+        else addLog("录制已保存（" + (r.count || 0) + " 句" + (r.wav ? " · 含音源" : "") + "）", "ok");
         refreshState();
       });
     } else {
-      post("/api/record/start", {}, function (r) {
-        if (r.ok) { setRecordState(true, 0); addLog("开始录制", "ok"); }
-        else addLog(r.error || "开始录制失败", "error");
-      });
+      openRecordModal();
     }
   });
+  $("btn-record-now").addEventListener("click", function () { doStartRecord({}); });
+  $("btn-record-cancel").addEventListener("click", function () { recordModal.classList.add("hidden"); });
 
   btnSummary.addEventListener("click", function () {
     btnSummary.disabled = true; btnSummary.textContent = "生成中 …";
@@ -820,7 +954,8 @@ import { invoke } from "@tauri-apps/api/core";
   });
   $("btn-save").addEventListener("click", function () {
     post("/api/config", collectConfig(), function (r) {
-      if (r.ok) addLog("配置已保存", "ok"); else addLog("保存失败：" + r.error, "error");
+      if (r.ok) { addLog("配置已保存", "ok"); syncOverlay(); }
+      else addLog("保存失败：" + r.error, "error");
     });
   });
   $("btn-export").addEventListener("click", openExport);
@@ -856,7 +991,7 @@ import { invoke } from "@tauri-apps/api/core";
   $("btn-export-close").addEventListener("click", function () { exportModal.classList.add("hidden"); });
   $("btn-glossary-close").addEventListener("click", function () { glossaryModal.classList.add("hidden"); });
 
-  [summaryModal, exportModal, glossaryModal].forEach(function (m) {
+  [summaryModal, exportModal, glossaryModal, recordModal].forEach(function (m) {
     m.addEventListener("click", function (e) { if (e.target === m) m.classList.add("hidden"); });
   });
 

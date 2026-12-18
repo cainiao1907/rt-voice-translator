@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import re
 import time
+import wave
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
+
+import numpy as np
 
 
 def _fmt_clock(sec: float) -> str:
@@ -42,9 +45,9 @@ def _safe_name(text: str) -> str:
 
 
 def cleanup_old_records(out_dir: Path, keep: int = 20) -> int:
-    """只保留最近 N 次录制（连同同名 .srt），返回删除的会话数。
+    """只保留最近 N 次录制（连同同名 .srt/.wav），返回删除的会话数。
 
-    录制文件按会话成对生成（.txt + .srt），且从不覆盖，
+    录制文件按会话成组生成（.txt + .srt + .wav），且从不覆盖，
     长期使用会在 records 目录里越堆越多。按修改时间保留最近的即可。
     """
     out_dir = Path(out_dir)
@@ -57,14 +60,63 @@ def cleanup_old_records(out_dir: Path, keep: int = 20) -> int:
     removed = 0
     for p in txts[keep:]:
         try:
-            srt = p.with_suffix(".srt")
+            for suffix in (".srt", ".wav"):
+                side = p.with_suffix(suffix)
+                if side.exists():
+                    side.unlink()
             p.unlink()
-            if srt.exists():
-                srt.unlink()
             removed += 1
         except Exception:
             pass
     return removed
+
+
+class AudioRecorder:
+    """连续录制 16kHz 单声道 WAV 音源，与字幕共用同一条时间轴。
+
+    对齐原理：feed() 以「音频块的墙上时钟时刻」为准定位写入位置；
+    两次块之间出现断流空洞（暂停/设备卡顿）时自动补零，
+    保证任意时刻 t 的音频永远落在 (t - t0) * 16000 处 ——
+    SRT/TXT 里的字幕时间戳（同一时钟）因此天然对齐。
+    """
+
+    RATE = 16000
+
+    def __init__(self, path: Path, t0: float) -> None:
+        self.path = Path(path)
+        self.t0 = float(t0)
+        self._written = 0  # 已写入的样本数
+        self._wf = wave.open(str(self.path), "wb")
+        self._wf.setnchannels(1)
+        self._wf.setsampwidth(2)
+        self._wf.setframerate(self.RATE)
+        self.active = True
+
+    def feed(self, pcm: np.ndarray, ts: float) -> None:
+        """写入一块 16kHz float32 音频；ts 是这块的墙上时钟时刻（秒）。"""
+        if not self.active:
+            return
+        expected = int(round((float(ts) - self.t0) * self.RATE))
+        if expected < self._written:
+            return  # 时间倒流（重开流后可能出现少量重叠），丢弃保护时间轴
+        gap = expected - self._written
+        if gap > 0:
+            # 断流空洞（暂停 / 设备卡顿）补静音，时间轴保持连续
+            self._wf.writeframes(b"\x00\x00" * gap)
+            self._written += gap
+        x = np.clip(np.asarray(pcm, dtype=np.float32), -1.0, 1.0)
+        self._wf.writeframes((x * 32767.0).astype("<i2").tobytes())
+        self._written += int(x.size)
+
+    def stop(self) -> Optional[Path]:
+        if not self.active:
+            return self.path
+        self.active = False
+        try:
+            self._wf.close()
+        except Exception:
+            pass
+        return self.path
 
 
 class SessionRecorder:
@@ -158,6 +210,11 @@ class SessionRecorder:
         if not self.active:
             return
         self._write_one(ev, ts=float(ts if ts is not None else time.time()))
+
+    @property
+    def t0(self) -> float:
+        """录制零点（墙上时钟）：补录时回退到第一句历史的发生时刻。"""
+        return self._t0
 
     @property
     def count(self) -> int:
