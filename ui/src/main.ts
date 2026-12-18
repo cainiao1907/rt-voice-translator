@@ -422,10 +422,13 @@ import { invoke } from "@tauri-apps/api/core";
   function connect() {
     onEngineEvent(function (ev) { handleEvent(ev); });
     listen("components-progress", function (e: any) { onComponentsProgress(e.payload); }).catch(function () {});
-    // 悬浮窗顶栏 ✕ 关闭 → 主界面取消勾选
+    // 悬浮窗关闭 → 主界面取消勾选
     listen("overlay-closed", function () {
-      ($("chk-overlay") as HTMLInputElement).checked = false;
-      addLog("桌面悬浮字幕已关闭", "info");
+      var cb = $("chk-overlay") as HTMLInputElement;
+      if (cb.checked) {
+        cb.checked = false;
+        addLog("桌面悬浮字幕已关闭", "info");
+      }
     }).catch(function () {});
     listen("components-done", function (e: any) {
       var p = e.payload || {};
@@ -832,7 +835,11 @@ import { invoke } from "@tauri-apps/api/core";
   }
 
   // ---- 绑定 ----
-  $("btn-settings").addEventListener("click", openDrawer);
+  $("btn-settings").addEventListener("click", function () {
+    openDrawer();
+    // 悬浮窗内面板也能改样式：每次打开抽屉从引擎重读一次，避免旧值覆盖新设置
+    loadConfig();
+  });
   $("btn-drawer-close").addEventListener("click", closeDrawer);
   scrim.addEventListener("click", closeDrawer);
 

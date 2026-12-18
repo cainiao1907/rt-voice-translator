@@ -1319,7 +1319,11 @@ async fn sync_overlay(app: AppHandle) -> Result<Value, String> {
             if enabled {
                 let _ = w.show();
             } else {
+                let was_visible = w.is_visible().unwrap_or(false);
                 let _ = w.hide();
+                if was_visible {
+                    let _ = app.emit("overlay-closed", json!({ "ok": true }));
+                }
             }
             Ok(json!({ "ok": true, "visible": enabled }))
         }

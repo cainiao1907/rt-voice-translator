@@ -6,49 +6,104 @@
 <title>桌面翻译</title>
 <style>
   :root {
-    --ov-font: 22px;
+    --ov-font: 26px;
     --ov-bg: rgba(11, 13, 16, 0.86);
     --ov-fg: #ffffff;
-    --ov-fg-src: #9aa3ae;
+    --ov-fg-src: #a9b2bd;
+    --ov-text-opacity: 1;
+    --ov-stroke: #000000;
   }
+  * { box-sizing: border-box; }
   html, body {
     margin: 0; height: 100%; background: transparent; overflow: hidden;
-    font-family: "PingFang SC", "Microsoft YaHei", -apple-system, sans-serif;
+    font-family: "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", -apple-system, sans-serif;
     user-select: none; -webkit-user-select: none;
   }
+  body { cursor: grab; }
+  body.locked { cursor: default; }
+  #stage {
+    position: relative; width: 100%; height: 100%; overflow: hidden;
+    border-radius: 14px; background: var(--ov-bg);
+    transition: background 0.25s ease;
+  }
+  #track {
+    position: absolute; left: 0; right: 0; top: 0;
+    padding: 0 22px;
+    opacity: var(--ov-text-opacity);
+    will-change: transform;
+  }
+  .ly-item {
+    text-align: center; padding: 4px 0;
+    opacity: 0.30; transition: opacity 0.45s ease, transform 0.45s ease;
+    will-change: opacity, transform;
+  }
+  .ly-item.prev { opacity: 0.50; }
+  .ly-item.current { opacity: 1; }
+  .ly-item.enter { opacity: 0; transform: translateY(14px); transition: opacity 0.32s ease, transform 0.32s ease; }
+  .ly-tgt {
+    font-size: var(--ov-font); font-weight: 700; line-height: 1.36;
+    color: var(--ov-fg); letter-spacing: 0.02em; word-break: break-word;
+    text-shadow: 0 0 1.2px var(--ov-stroke), 0 1px 4px rgba(0, 0, 0, 0.65);
+  }
+  .ly-src {
+    margin-top: 2px; font-size: calc(var(--ov-font) * 0.58); line-height: 1.36;
+    color: var(--ov-fg-src); font-weight: 400; word-break: break-word;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  }
+  body.hide-src .ly-src { display: none; }
+  /* 右上角悬浮工具条（网易云歌词风格：低存在感，悬停清晰） */
   #bar {
-    height: 26px; display: flex; align-items: center; justify-content: flex-end;
-    gap: 8px; padding: 0 10px; border-radius: 10px 10px 0 0;
-    background: rgba(0, 0, 0, 0.6); opacity: 0.35; transition: opacity 0.15s ease;
+    position: absolute; top: 6px; right: 10px; z-index: 20;
+    display: flex; align-items: center; gap: 4px;
+    padding: 3px 5px; border-radius: 999px;
+    background: rgba(0, 0, 0, 0.45);
+    opacity: 0.32; transition: opacity 0.18s ease;
   }
   body:hover #bar { opacity: 1; }
-  #bar span { flex: 1; font-size: 11px; color: #9aa3ae; }
   #bar button {
-    border: none; background: transparent; color: #d8dde3; font-size: 13px;
-    cursor: pointer; padding: 2px 4px; border-radius: 4px; line-height: 1;
+    width: 26px; height: 26px; border: none; border-radius: 50%;
+    background: transparent; color: #e8edf3; font-size: 13px; line-height: 1;
+    cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0;
   }
-  #bar button:hover { background: rgba(255,255,255,0.14); color: #fff; }
-  #stage {
-    height: calc(100% - 26px); box-sizing: border-box;
-    padding: 8px 14px 10px; border-radius: 0 0 10px 10px;
-    background: var(--ov-bg); overflow: hidden;
-    display: flex; flex-direction: column; justify-content: flex-end;
+  #bar button:hover { background: rgba(255, 255, 255, 0.18); color: #ffffff; }
+  /* 歌词样式设置面板 */
+  #panel {
+    position: absolute; top: 40px; right: 10px; z-index: 30;
+    width: 260px; padding: 12px 14px; border-radius: 12px;
+    background: rgba(22, 24, 28, 0.97); color: #eef1f5;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    font-size: 12px;
   }
-  .ov-card { margin: 0 0 6px; line-height: 1.45; }
-  .ov-card:last-child { margin-bottom: 0; }
-  .ov-src { font-size: 0.62em; color: var(--ov-fg-src); opacity: 0.9; }
-  .ov-tgt { font-size: var(--ov-font); color: var(--ov-fg); }
-  .ov-partial .ov-tgt { opacity: 0.75; }
-  .ov-status { font-size: 11px; color: #9aa3ae; opacity: 0.85; }
+  #panel.hidden { display: none; }
+  .p-row { display: flex; align-items: center; gap: 8px; margin: 7px 0; }
+  .p-row label { flex: 0 0 70px; color: #aab2bd; }
+  .p-row input[type=range] { flex: 1; min-width: 0; accent-color: #ff3a3a; cursor: pointer; }
+  .p-val { flex: 0 0 44px; text-align: right; color: #dfe5ec; font-variant-numeric: tabular-nums; }
+  .p-check { display: flex; align-items: center; gap: 7px; margin-top: 9px; color: #dfe5ec; cursor: pointer; }
+  .p-check input { accent-color: #ff3a3a; }
+  .p-tip { margin: 9px 0 0; color: #8b93a0; line-height: 1.55; font-size: 11px; }
+  .ov-ui { cursor: default; }
 </style>
 </head>
 <body>
-<div id="bar" data-tauri-drag-region>
-  <span id="ov-status">就绪</span>
-  <button id="ov-lock" title="锁定（点击穿透，到主界面解锁）">🔒</button>
-  <button id="ov-close" title="关闭悬浮窗">✕</button>
+<div id="stage">
+  <div id="track"></div>
+  <div id="bar" class="ov-ui">
+    <button id="btn-settings" title="歌词设置（字号 / 宽高 / 透明度）">⚙</button>
+    <button id="btn-lock" title="锁定（点击穿透，回主界面解锁）">🔒</button>
+    <button id="btn-close" title="关闭悬浮窗">✕</button>
+  </div>
+  <div id="panel" class="ov-ui hidden">
+    <div class="p-row"><label>字号</label><input id="p-font" type="range" min="14" max="48" step="1"><span class="p-val" id="v-font"></span></div>
+    <div class="p-row"><label>宽度</label><input id="p-width" type="range" min="360" max="1400" step="20"><span class="p-val" id="v-width"></span></div>
+    <div class="p-row"><label>高度</label><input id="p-height" type="range" min="120" max="520" step="10"><span class="p-val" id="v-height"></span></div>
+    <div class="p-row"><label>背景浓度</label><input id="p-bg" type="range" min="0" max="100" step="5"><span class="p-val" id="v-bg"></span></div>
+    <div class="p-row"><label>文字浓度</label><input id="p-text" type="range" min="10" max="100" step="10"><span class="p-val" id="v-text"></span></div>
+    <label class="p-check"><input id="p-src" type="checkbox"> 显示原文</label>
+    <p class="p-tip">背景浓度调到 0 即纯歌词无底框。按住歌词任意位置可拖动窗口；点 🔒 锁定后鼠标穿透，需回主界面取消勾选解锁。修改即时生效并自动保存。</p>
+  </div>
 </div>
-<div id="stage"></div>
 <script type="module" src="/src/overlay.ts"></script>
 </body>
 </html>
