@@ -71,6 +71,7 @@ import { call } from "./bridge";
     if (ev.src) {
       var s = document.createElement("div"); s.className = "ov-src";
       s.textContent = (ev.lang ? "[" + ev.lang + "] " : "") + ev.src;
+      s.style.display = cfg && cfg.show_source === false ? "none" : "";
       card.appendChild(s);
     }
     var t = document.createElement("div"); t.className = "ov-tgt";

@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "主窗口默认能力：核心 API + 保存文件对话框",
-  "windows": ["main"],
+  "description": "主窗口与桌面悬浮窗默认能力：核心 API（事件监听/窗口拖动等）+ 保存文件对话框",
+  "windows": ["main", "overlay"],
   "permissions": [
     "core:default",
     "dialog:default",
