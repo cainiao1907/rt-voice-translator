@@ -43,12 +43,13 @@
   .ly-tgt {
     font-size: var(--ov-font); font-weight: 700; line-height: 1.36;
     color: var(--ov-fg); letter-spacing: 0.02em; word-break: break-word;
-    text-shadow: 0 0 1.2px var(--ov-stroke), 0 1px 4px rgba(0, 0, 0, 0.65);
+    text-shadow: var(--ov-outline, 0 1px 4px rgba(0, 0, 0, 0.65));
+    paint-order: stroke fill;
   }
   .ly-src {
     margin-top: 2px; font-size: calc(var(--ov-font) * 0.58); line-height: 1.36;
     color: var(--ov-fg-src); font-weight: 400; word-break: break-word;
-    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+    text-shadow: var(--ov-outline-src, 0 1px 3px rgba(0, 0, 0, 0.6));
   }
   body.hide-src .ly-src { display: none; }
   /* 右上角悬浮工具条（网易云歌词风格：低存在感，悬停清晰） */
@@ -74,6 +75,8 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
     font-size: 12px;
+    max-height: calc(100% - 46px);
+    overflow-y: auto;
   }
   #panel.hidden { display: none; }
   .p-row { display: flex; align-items: center; gap: 8px; margin: 7px 0; }
@@ -100,6 +103,7 @@
     <div class="p-row"><label>高度</label><input id="p-height" type="range" min="120" max="520" step="10"><span class="p-val" id="v-height"></span></div>
     <div class="p-row"><label>背景浓度</label><input id="p-bg" type="range" min="0" max="100" step="5"><span class="p-val" id="v-bg"></span></div>
     <div class="p-row"><label>文字浓度</label><input id="p-text" type="range" min="10" max="100" step="10"><span class="p-val" id="v-text"></span></div>
+    <div class="p-row"><label>文字描边</label><input id="p-stroke" type="range" min="0" max="6" step="0.5"><span class="p-val" id="v-stroke"></span></div>
     <label class="p-check"><input id="p-src" type="checkbox"> 显示原文</label>
     <p class="p-tip">背景浓度调到 0 即纯歌词无底框。按住歌词任意位置可拖动窗口；点 🔒 锁定后鼠标穿透，需回主界面取消勾选解锁。修改即时生效并自动保存。</p>
   </div>

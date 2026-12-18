@@ -1,12 +1,12 @@
 {
-  "version": "0.3.0",
+  "version": "0.3.4",
   "repo": "cainiao1907/rt-voice-translator",
-  "tag": "v0.3.0",
-  "generated_at": "2026-12-18T17:04:46+0800",
+  "tag": "v0.3.4",
+  "generated_at": "2026-12-18T20:08:22+0800",
   "components": [
     {
       "id": "engine",
-      "size": 2440219519,
+      "size": 2440219619,
       "files": [
         "engine/rt_engine.exe"
       ],
@@ -14,16 +14,16 @@
         {
           "type": "zip",
           "name": "engine-01.zip",
-          "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.3.0/engine-01.zip",
+          "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.3.4/engine-01.zip",
           "size": 1422883870,
-          "sha256": "e76c7303e235904b0f00a204a0172ef14da87d29904344c679c3f894345109c5"
+          "sha256": "dbd781f6b3287fd59257898cdbd03bcf7580bd1204bae2d87c0cb6dcbd85e208"
         },
         {
           "type": "zip",
           "name": "engine-02.zip",
-          "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.3.0/engine-02.zip",
-          "size": 1017802691,
-          "sha256": "c34bfb3e3e8feef9eeb2cb2592474838b153db8e07ff0c00eddf015110f5f445"
+          "url": "https://github.com/cainiao1907/rt-voice-translator/releases/download/v0.3.4/engine-02.zip",
+          "size": 1017802791,
+          "sha256": "29c26d45267c31ba65a7e9f14ce912f31d19094e06c4d9e44525eca7d87c6d19"
         }
       ],
       "title": "识别 / 翻译引擎与 CUDA 运行库",

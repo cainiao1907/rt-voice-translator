@@ -1331,6 +1331,20 @@ async fn sync_overlay(app: AppHandle) -> Result<Value, String> {
     }
 }
 
+/// 临时调整悬浮窗高度（打开歌词设置面板时保证面板完整可见；不写入配置）。
+#[tauri::command]
+fn set_overlay_height(app: AppHandle, height: f64) -> Result<Value, String> {
+    if let Some(w) = app.get_webview_window("overlay") {
+        let h = height.clamp(120.0, 760.0);
+        let sz = w.inner_size().map_err(|e| e.to_string())?;
+        let scale = w.scale_factor().unwrap_or(1.0);
+        let width = sz.width as f64 / scale;
+        let _ = w.set_size(tauri::LogicalSize::new(width, h));
+        return Ok(json!({ "ok": true, "height": h }));
+    }
+    Ok(json!({ "ok": false }))
+}
+
 /// 导出录制文件（WAV 是二进制且可能很大，不走文本通道；源限制在录制目录内）。
 #[tauri::command]
 async fn export_record_file(app: AppHandle, name: String, dest: String) -> Result<Value, String> {
@@ -1417,6 +1431,7 @@ fn main() {
             open_records_dir,
             install_components,
             sync_overlay,
+            set_overlay_height,
             export_record_file
         ])
         .on_window_event(|window, event| {

@@ -38,6 +38,7 @@
     <button id="btn-drawer-close" class="btn btn-ghost">关闭</button>
   </div>
   <div class="drawer-body">
+    <p class="hint" style="margin:0 0 10px">所有设置改动后**自动生效并保存**，无需再点保存；「立即保存」仅作兜底。</p>
 
     <section class="card">
       <h3>音频路由</h3>
@@ -121,7 +122,8 @@
         <label class="field"><span class="field-label">字号</span><input id="inp-ov-font" type="number" min="12" max="48" step="1"></label>
         <label class="field"><span class="field-label">宽度</span><input id="inp-ov-width" type="number" min="360" max="1400" step="20"></label>
         <label class="field"><span class="field-label">高度</span><input id="inp-ov-height" type="number" min="140" max="900" step="10"></label>
-        <label class="field"><span class="field-label">背景不透明度 %</span><input id="inp-ov-bg" type="number" min="5" max="100" step="5"></label>
+        <label class="field"><span class="field-label">文字描边（px，0=无）</span><input id="inp-ov-stroke" type="number" min="0" max="8" step="0.5"></label>
+        <label class="field"><span class="field-label">背景不透明度 %（0=透明）</span><input id="inp-ov-bg" type="number" min="0" max="100" step="5"></label>
         <label class="field"><span class="field-label">文字不透明度 %</span><input id="inp-ov-text" type="number" min="10" max="100" step="5"></label>
       </div>
       <p class="hint">悬浮窗按网易云桌面歌词风格显示：当前句高亮、新句平滑上滑。可在悬浮窗右上角 ⚙ 内实时调字号/宽高/背景浓度（0=纯歌词透明底）/文字浓度/原文开关；按住悬浮窗任意位置可拖动。锁定后鼠标穿透，需回这里取消勾选并保存解锁。</p>
@@ -155,7 +157,7 @@
       <h3>数据与高级</h3>
       <label class="field"><span class="field-label">积压队列上限（句，兜底防无限堆积）</span><input id="inp-pending" type="number" min="2" max="30"></label>
       <div class="row wrap">
-        <button id="btn-save" class="btn btn-primary">保存配置</button>
+        <button id="btn-save" class="btn btn-primary">立即保存</button>
         <button id="btn-export" class="btn btn-secondary">导出字幕</button>
         <button id="btn-open-records" class="btn btn-secondary">录制目录</button>
         <button id="btn-components" class="btn btn-secondary">组件完整性</button>

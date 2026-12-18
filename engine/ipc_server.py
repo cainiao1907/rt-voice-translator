@@ -128,6 +128,14 @@ def _h_update_config(p: Dict[str, Any]) -> Dict[str, Any]:
     with STATE._state_lock:
         STATE.cfg = ws.deep_merge(STATE.cfg, body)
         ws.save_config(STATE.cfg)
+        # 运行中的流水线共享最新配置：TTS 语速/积压阈值等在此后立即生效，
+        # 无需重启翻译（换引擎/模型/ASR 等仍需重开翻译）。
+        w = STATE.worker
+        if w is not None:
+            try:
+                w.cfg = STATE.cfg
+            except Exception:
+                pass
     return {"ok": True}
 
 

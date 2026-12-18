@@ -541,6 +541,49 @@ import { invoke } from "@tauri-apps/api/core";
     invoke("sync_overlay").catch(function () {});
   }
 
+  // ---- 自动保存：设置抽屉里的改动直接生效，无需手动点保存 ----
+  var cfgLoaded = false;
+  var autoSaveTimer = null, autoSaving = false, autoSavePending = false;
+
+  function applyConfigNow(logIt) {
+    if (!cfgLoaded) return;
+    if (autoSaving) { autoSavePending = true; return; }
+    autoSaving = true;
+    post("/api/config", collectConfig(), function (r) {
+      autoSaving = false;
+      if (r && r.ok) {
+        syncOverlay();
+        if (logIt) addLog("配置已自动生效并保存", "ok");
+      } else if (logIt) {
+        addLog("自动保存失败：" + ((r && r.error) || "未知错误"), "warn");
+      }
+      if (autoSavePending) { autoSavePending = false; applyConfigNow(false); }
+    });
+  }
+
+  function scheduleAutoSave() {
+    if (!cfgLoaded) return;
+    if (autoSaveTimer) clearTimeout(autoSaveTimer);
+    autoSaveTimer = setTimeout(function () { applyConfigNow(true); }, 320);
+  }
+
+  function bindAutoSave() {
+    var drawerEl = $("drawer");
+    function onEdit(e) {
+      if (!cfgLoaded) return;
+      var t = e.target;
+      if (!t || !t.matches || !t.matches("input, select")) return;
+      // 引擎切换由各自 handler 等模型列表刷新后再保存；按钮/动作不触发
+      if (t.id === "sel-provider" || t.id === "sel-sum-provider") return;
+      scheduleAutoSave();
+    }
+    drawerEl.addEventListener("change", onEdit);
+    drawerEl.addEventListener("input", function (e) {
+      var t = e.target;
+      if (t && t.matches && t.matches('input[type="number"]')) onEdit(e);
+    });
+  }
+
   function modelLabel(v) {
     var base = String(v || "").split(/[\\/]/).pop();
     return MODEL_LABELS[base] ? MODEL_LABELS[base] + "（" + base + "）" : base;
@@ -668,6 +711,7 @@ import { invoke } from "@tauri-apps/api/core";
       $("inp-ov-height").value = ov.height != null ? ov.height : 220;
       $("inp-ov-bg").value = ov.opacity != null ? Math.round(ov.opacity * 100) : 86;
       $("inp-ov-text").value = ov.text_opacity != null ? Math.round(ov.text_opacity * 100) : 100;
+      $("inp-ov-stroke").value = ov.stroke_width != null ? ov.stroke_width : 2;
 
       // 录制
       var rc = cfg.record || {};
@@ -678,6 +722,7 @@ import { invoke } from "@tauri-apps/api/core";
         cfgAudio = cfg.audio;
         applyAudioSelection();
       }
+      cfgLoaded = true;
     }).catch(function () {});
   }
 
@@ -735,8 +780,9 @@ import { invoke } from "@tauri-apps/api/core";
         font_size: clampNum($("inp-ov-font"), 12, 48, 22),
         width: clampNum($("inp-ov-width"), 360, 1400, 1000),
         height: clampNum($("inp-ov-height"), 140, 900, 220),
-        opacity: clampNum($("inp-ov-bg"), 5, 100, 86) / 100,
+        opacity: clampNum($("inp-ov-bg"), 0, 100, 86) / 100,
         text_opacity: clampNum($("inp-ov-text"), 10, 100, 100) / 100,
+        stroke_width: clampNum($("inp-ov-stroke"), 0, 8, 2),
       },
       queue: { max_pending: parseInt($("inp-pending").value, 10) || 12 },
     };
@@ -840,6 +886,7 @@ import { invoke } from "@tauri-apps/api/core";
     // 悬浮窗内面板也能改样式：每次打开抽屉从引擎重读一次，避免旧值覆盖新设置
     loadConfig();
   });
+  bindAutoSave();
   $("btn-drawer-close").addEventListener("click", closeDrawer);
   scrim.addEventListener("click", closeDrawer);
 
@@ -939,13 +986,13 @@ import { invoke } from "@tauri-apps/api/core";
   });
   $("sel-provider").addEventListener("change", function () {
     var p = $("sel-provider").value;
-    refreshModelOptions("mt", p, "", true);
+    refreshModelOptions("mt", p, "", true).then(function () { scheduleAutoSave(); });
   });
   $("sel-sum-provider").addEventListener("change", function () {
     var p = $("sel-sum-provider").value;
     updateSummaryModelState();
     var cur = p === "translator" ? "models/llm/hy-mt3-7b-Q4_K_M.gguf" : "";
-    refreshModelOptions("summary", p, cur, p !== "translator");
+    refreshModelOptions("summary", p, cur, p !== "translator").then(function () { scheduleAutoSave(); });
   });
   $("btn-refresh-model").addEventListener("click", function () {
     var p = $("sel-provider").value;
